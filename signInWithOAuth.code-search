@@ -1,0 +1,9 @@
+# Query: signInWithOAuth
+# ContextLines: 1
+
+1 result - 1 file
+
+src/lib/supabase/client.ts:
+  15  export async function signInWithGoogle() {
+  16:   const { error } = await supabase.auth.signInWithOAuth({
+  17      provider: "google",

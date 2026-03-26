@@ -1,0 +1,49 @@
+@import "tailwindcss";
+
+:root {
+  --background: #ffffff;
+  --foreground: #171717;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0a0a0a;
+    --foreground: #ededed;
+  }
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+}
+
+/* Tarot reading: última carta revelada (progresivo), sutil */
+.card-reveal-frame {
+  transition:
+    transform 300ms ease,
+    box-shadow 300ms ease;
+}
+.card-reveal-frame--emphasis {
+  transform: scale(1.05);
+  box-shadow: 0 0 25px rgba(120, 80, 255, 0.25);
+  transition:
+    transform 300ms ease,
+    box-shadow 500ms ease;
+}
+
+/* Lectura: transición suave en la zona scroll (footer fijo no hereda). */
+.reading-scroll {
+  transition: filter 300ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .reading-scroll {
+    transition: none;
+  }
+}

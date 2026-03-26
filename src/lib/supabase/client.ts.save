@@ -1,0 +1,75 @@
+\import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+
+const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+if (!url || !key) {
+  throw new Error(
+    "Missing NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_ANON_KEY in .env.local",
+  );
+}
+
+const supabaseUrl = url;
+const supabaseKey = key;
+
+/** Path unico consentito per il ritorno OAuth (deve coincidere con Redirect URLs nel dashboard). */
+export const AUTH_CALLBACK_PATH = "/auth/callback" as const;
+
+type GlobalWithSupabase = typeof globalThis & {
+  __NORYA_SUPABASE__?: SupabaseClient;
+};
+
+function createSupabaseBrowserClient(): SupabaseClient {
+  return createClient(supabaseUrl, supabaseKey, {
+    auth: {
+      flowType: "pkce",
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: false,
+      storage: window.localStorage,
+      storageKey: "norya-auth",
+    },
+  });
+}
+
+function getSupabase(): SupabaseClient {
+  if (typeof window === "undefined") {
+    throw new Error(
+      "Supabase client is browser-only; use it only from client components or browser code.",
+    );
+  }
+  const g = globalThis as GlobalWithSupabase;
+  if (!g.__NORYA_SUPABASE__) {
+    g.__NORYA_SUPABASE__ = createSupabaseBrowserClient();
+  }
+  return g.__NORYA_SUPABASE__;
+}
+
+/**
+ * Singleton browser-only: `createClient` non viene mai eseguito al load del modulo sul server
+ * (nessun accesso a `window` finché non si accede a `supabase` nel browser).
+ */
+export const supabase = new Proxy({} as SupabaseClient, {
+  get(_target, prop) {
+    const client = getSupabase();
+    const value = Reflect.get(client, prop);
+    if (typeof value === "function") {
+      return value.bind(client);
+    }
+    return value;
+  },
+});
+
+export async function signInWithGoogle() {
+  const { error } = await supabase.auth.signInWithOAuth({
+    provider: "google",
+    options: {
+      redirectTo: `${window.location.origin}/auth/callback`,
+    },
+  });
+
+  if (error) {
+    console.error("OAuth error:", error);
+    alert(error.message);
+  }
+}
