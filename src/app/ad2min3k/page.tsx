@@ -30,6 +30,8 @@ import {
   SimpleBarChart,
   SimpleLineChart,
 } from "./dashboard-components";
+import { LtvDashboard } from "@/components/admin/LtvDashboard";
+import { LtvCharts } from "@/components/admin/LtvCharts";
 
 const ADMIN_EMAILS = ["eastside.malta@gmail.com"];
 
@@ -806,6 +808,20 @@ export default function Ad2min3kDashboardPage() {
             />
           )}
         </SectionCard>
+        <div style={{ display: "grid", gap: "16px" }}>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: "16px",
+            }}
+          >
+            <LtvDashboard />
+          </div>
+          <div>
+            <LtvCharts />
+          </div>
+        </div>
       </div>
     </main>
   );

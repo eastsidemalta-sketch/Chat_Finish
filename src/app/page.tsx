@@ -32,7 +32,7 @@ export default function Home() {
 
         if (session?.user) {
           trackCompleteRegistrationOnce(session.user.id);
-          window.location.href = "/reading";
+          window.location.href = `/reading${window.location.search}`;
         }
       } finally {
         setCheckingSession(false);

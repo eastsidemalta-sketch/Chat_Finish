@@ -19,6 +19,38 @@ function getStoredUtmSource(): string | undefined {
   }
 }
 
+function getTrafficSourceForAnalytics(): string {
+  if (typeof window === "undefined") return "unknown";
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const utmSource = params.get("utm_source");
+    const utm = utmSource?.trim() || "";
+
+    let stored: string | null = null;
+    try {
+      stored = localStorage.getItem("analytics_source");
+    } catch {
+      /* private mode */
+    }
+
+    const source =
+      utm ||
+      (stored?.trim() || "") ||
+      document.referrer ||
+      "unknown";
+
+    try {
+      localStorage.setItem("analytics_source", source);
+    } catch {
+      /* private mode */
+    }
+
+    return source;
+  } catch {
+    return "unknown";
+  }
+}
+
 /** Read utm_source from URL and persist when present (homepage). */
 export function captureUtmFromSearch(): void {
   if (typeof window === "undefined") return;
@@ -120,7 +152,7 @@ export function trackCompleteRegistrationOnce(userId: string): void {
     insertAnalyticsEvent({
       user_id: userId,
       event_name: "signup",
-      source: utm_source ?? null,
+      source: getTrafficSourceForAnalytics(),
       value: null,
     });
     localStorage.setItem(key, "1");
@@ -156,7 +188,7 @@ export function trackPurchase(params: { plan: string }): void {
       insertAnalyticsEvent({
         user_id: user.id,
         event_name: "purchase",
-        source: utm_source ?? null,
+        source: getTrafficSourceForAnalytics(),
         value,
       });
     } catch (e) {
@@ -168,11 +200,10 @@ export function trackPurchase(params: { plan: string }): void {
 /** Paywall page view (authenticated); same source as other funnel events. */
 export function trackPaywallView(userId: string): void {
   if (typeof window === "undefined" || !userId) return;
-  const utm_source = getStoredUtmSource();
   insertAnalyticsEvent({
     user_id: userId,
     event_name: "paywall_view",
-    source: utm_source ?? null,
+    source: getTrafficSourceForAnalytics(),
     value: null,
   });
 }
@@ -180,11 +211,10 @@ export function trackPaywallView(userId: string): void {
 /** Immediately before redirecting to Stripe Checkout. */
 export function trackCheckoutStarted(userId: string): void {
   if (typeof window === "undefined" || !userId) return;
-  const utm_source = getStoredUtmSource();
   insertAnalyticsEvent({
     user_id: userId,
     event_name: "checkout_started",
-    source: utm_source ?? null,
+    source: getTrafficSourceForAnalytics(),
     value: null,
   });
 }
