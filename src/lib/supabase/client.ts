@@ -24,3 +24,33 @@ export async function signInWithGoogle() {
     alert(error.message);
   }
 }
+
+export async function signInWithFacebook() {
+  const { error } = await supabase.auth.signInWithOAuth({
+    provider: "facebook",
+  });
+
+  if (error) {
+    console.error("OAuth error:", error);
+    alert(error.message);
+  }
+}
+
+export async function signInWithEmailMagicLink(email: string) {
+  const trimmed = email.trim();
+  if (!trimmed) return;
+
+  const { error } = await supabase.auth.signInWithOtp({
+    email: trimmed,
+    options: {
+      emailRedirectTo: `${typeof window !== "undefined" ? window.location.origin : ""}/`,
+    },
+  });
+
+  if (error) {
+    console.error("Magic link error:", error);
+    alert(error.message);
+  } else {
+    alert("Revisa tu correo: te enviamos un enlace para entrar.");
+  }
+}

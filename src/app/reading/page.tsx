@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import {
   useCallback,
   useEffect,
@@ -10,16 +11,92 @@ import {
 } from "react";
 
 import { tarotCards, type TarotCard } from "@/lib/tarotCards";
-import {
-  appendReading,
-  loadReadings,
-  NORYA_USER_NAME_KEY,
-  type StoredReading,
-} from "@/lib/readingsStorage";
+import { NORYA_USER_NAME_KEY } from "@/lib/readingsStorage";
+// Local mock history (disabled; Supabase is the source of truth):
+// import { appendReading, loadReadings, type StoredReading } from "@/lib/readingsStorage";
 import { supabase } from "@/lib/supabase/client";
+import { recordUserMessageAndMaybeTriggerBehaviorUpsell } from "@/lib/noryaUsage";
+import {
+  trackCompleteRegistrationOnce,
+  trackPurchase,
+} from "@/lib/tracking";
 
 /** Marca visita alla lettura per utenti autenticati (solo client; nessun backend). */
 const NORYA_HAS_VISITED_KEY = "norya_has_visited";
+
+const NORYA_RESUME_STATE_KEY = "norya_resume_state";
+
+const NORYA_USER_STYLE_KEY = "NORYA_USER_STYLE";
+
+const STYLE_EMOTIONAL_HINTS = [
+  "siento",
+  "emociones",
+  "triste",
+  "confundido",
+  "me duele",
+  "no sé qué hacer",
+] as const;
+
+const STYLE_DIRECT_HINTS = [
+  "dime",
+  "explica",
+  "qué significa",
+  "claro",
+  "directo",
+] as const;
+
+function normalizeStyleText(s: string) {
+  return s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+}
+
+function updateNoryaUserStyleFromMessage(text: string) {
+  const t = normalizeStyleText(text);
+  let detected: "emotional" | "direct" | "balanced" = "balanced";
+  if (
+    STYLE_EMOTIONAL_HINTS.some((w) => t.includes(normalizeStyleText(w)))
+  ) {
+    detected = "emotional";
+  } else if (
+    STYLE_DIRECT_HINTS.some((w) => t.includes(normalizeStyleText(w)))
+  ) {
+    detected = "direct";
+  }
+  try {
+    localStorage.setItem(NORYA_USER_STYLE_KEY, detected);
+  } catch {
+    /* private mode */
+  }
+}
+
+function getStoredUserStyle(): string {
+  try {
+    return localStorage.getItem(NORYA_USER_STYLE_KEY) || "balanced";
+  } catch {
+    return "balanced";
+  }
+}
+
+async function saveReadingToSupabase(params: {
+  question: string;
+  card: string;
+  answer: string;
+}): Promise<void> {
+  try {
+    const { data } = await supabase.auth.getUser();
+    const user = data.user;
+    if (!user) return;
+
+    const { error: insertError } = await supabase.from("readings").insert({
+      user_id: user.id,
+      question: params.question,
+      card: params.card,
+      answer: params.answer,
+    });
+    if (insertError) throw insertError;
+  } catch (error) {
+    console.error("Error saving reading:", error);
+  }
+}
 
 function displayNameFromUser(user: {
   email?: string | null;
@@ -40,11 +117,41 @@ function firstNameFromDisplayName(displayName: string): string {
   return trimmed.split(/\s+/)[0] ?? trimmed;
 }
 
-/** Alias coherente con el modelo persistido (lectura guardada). */
-type SavedReading = StoredReading;
-
 /** Últimas cartas sacadas en la sesión (por id); evita repetición inmediata. */
 const MAX_RECENT_DRAWN_CARDS = 5;
+
+/** Mensajes en after_onboarding (con carta): 6 = aviso; desde 7 = paywall. */
+const FREE_AFTER_ONBOARDING_MESSAGE_THRESHOLD = 7;
+
+/** Upsell suave in-chat cuando noryaUsage marca engagement (no bloquea el flujo). */
+const UPSELL_MESSAGES = [
+  "Siento que estás entrando en algo más profundo… pero hay partes que aún no se muestran completamente así",
+  "Hay algo más aquí… como si una parte de esto aún permaneciera oculta",
+  "Con lo que estamos viendo ahora… solo estás tocando una parte de lo que realmente hay",
+  "Siento que hay algo dentro de esto que aún no ha sido comprendido del todo… y no se puede ver con una sola mirada",
+  "Hay una profundidad en esto que no se revela completamente así… como si necesitara más de una mirada para mostrarse",
+] as const;
+
+const NAME_QUESTIONS = [
+  "Antes de entrar en esto… ¿cómo quieres que te llame?",
+  "Para poder acompañarte mejor… ¿con qué nombre quieres que te nombre?",
+  "Antes de comenzar… dime, ¿qué nombre sientes como tuyo aquí?",
+  "¿Cómo te gustaría que me dirija a ti en este espacio?",
+] as const;
+
+const NAME_CONFIRMATIONS = [
+  "Me alegra que estés aquí, {{name}}… ¿es así como quieres que te llame?",
+  "Te siento presente, {{name}}… dime, ¿este es el nombre con el que quieres que te acompañe?",
+  "Hay algo en tu energía, {{name}}… ¿quieres que te llame así?",
+  "Antes de seguir… {{name}}, ¿es este el nombre que sientes como tuyo aquí?",
+] as const;
+
+const RETURN_MESSAGES = [
+  "Me alegra que hayas vuelto… ¿qué quieres explorar hoy?",
+  "Siento que hay algo que te ha traído aquí de nuevo… ¿qué quieres comprender?",
+  "Hay algo que quiere mostrarse hoy… ¿sobre qué quieres mirar?",
+  "Vuelves con algo dentro… ¿qué quieres traer a la luz ahora?",
+] as const;
 
 function pickRandom<T>(items: readonly T[]): T {
   return items[Math.floor(Math.random() * items.length)]!;
@@ -60,10 +167,18 @@ function pickRandomCardAvoidingRecent(
   return pickRandom(source);
 }
 
-/** Ritardo dopo lo scroll smooth e prima di mostrare/nascondere elenco lecturas (apertura e chiusura allineate). */
-const PREVIOUS_READINGS_SCROLL_DELAY_MS = 300;
+// const PREVIOUS_READINGS_SCROLL_DELAY_MS = 300; // was for local past-readings accordion
 
 type ReadingApiCard = { name: string; position?: string };
+
+type SupabaseReadingRow = {
+  id?: string;
+  user_id?: string;
+  question?: string | null;
+  card?: string | null;
+  answer?: string | null;
+  created_at?: string | null;
+};
 
 type MessageCardImage = { src: string; alt: string; position?: string };
 
@@ -252,6 +367,8 @@ type ChatMessage = {
   isInterpretation?: boolean;
   /** Mensajes de sesiones ya guardadas en historial; se muestran dentro del bloque plegable. */
   isHistory?: boolean;
+  /** Upsell por engagement: texto en burbuja; CTA aparte en la UI. */
+  behaviorUpsell?: boolean;
 };
 
 function newId(): string {
@@ -326,23 +443,91 @@ function UserAvatar({ imageUrl, name }: UserAvatarProps) {
   );
 }
 
-/** Primer mensaje fijo (mismo en servidor y cliente) para hidratación. */
-const ONBOARDING_FIRST_MESSAGE: ChatMessage = {
-  id: "welcome",
-  role: "ai",
-  content:
-    "Hola...\n\nAntes de comenzar, me gustaría conocerte un poco.\n\n¿Cuál es tu nombre?",
+type ReadingAiMessageRowProps = {
+  m: ChatMessage;
+  onUpsellClick: () => void;
 };
+
+function ReadingAiMessageRow({ m, onUpsellClick }: ReadingAiMessageRowProps) {
+  const [showCTA, setShowCTA] = useState(false);
+
+  useEffect(() => {
+    if (m.behaviorUpsell) {
+      const delay = 300 + Math.random() * 300;
+      const t = setTimeout(() => setShowCTA(true), delay);
+      return () => clearTimeout(t);
+    }
+  }, [m.behaviorUpsell]);
+
+  const bubbleInner = (
+    <>
+      {m.cardImageSrc ? (
+        <div className="mb-3 flex justify-center">
+          <img
+            src={m.cardImageSrc}
+            alt={m.cardImageAlt ?? ""}
+            className="h-auto w-28 rounded-xl shadow-md"
+          />
+        </div>
+      ) : null}
+      <p
+        className={`mx-auto max-w-[520px] whitespace-pre-line leading-relaxed tracking-[0.01em] ${
+          m.isInterpretation ? "text-[16px]" : "text-[15px]"
+        }`}
+      >
+        {m.content}
+      </p>
+    </>
+  );
+
+  if (m.behaviorUpsell) {
+    return (
+      <div className="mr-8 flex items-start justify-start gap-2.5">
+        <AiAvatar />
+        <div className="flex min-w-0 max-w-[90%] flex-col items-center gap-3">
+          <div className="w-full rounded-2xl bg-neutral-800 px-4 py-3 text-left text-neutral-100 ring-1 ring-white/10">
+            {bubbleInner}
+          </div>
+          {showCTA ? (
+            <button
+              type="button"
+              onClick={onUpsellClick}
+              className="w-full max-w-[min(100%,18rem)] rounded-xl border border-violet-500/40 bg-violet-950/35 px-4 py-2.5 text-center text-sm font-medium text-violet-100 shadow-[0_0_22px_-8px_rgba(139,92,246,0.45)] ring-1 ring-violet-500/30 transition hover:bg-violet-950/55"
+            >
+              Ver más profundamente ✨
+            </button>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mr-8 flex items-start justify-start gap-2.5">
+      <AiAvatar />
+      <div className="min-w-0 max-w-[90%] rounded-2xl bg-neutral-800 px-4 py-3 text-left text-neutral-100 ring-1 ring-white/10">
+        {bubbleInner}
+      </div>
+    </div>
+  );
+}
 
 type OnboardingPhase =
   | "await_name"
+  | "await_name_confirm"
   | "await_clarity_question"
   | "after_onboarding";
 
 export default function ReadingPage() {
+  const router = useRouter();
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
-    ONBOARDING_FIRST_MESSAGE,
+    {
+      id: "welcome",
+      role: "ai",
+      content: NAME_QUESTIONS[0],
+    },
   ]);
+  const [clientMessage, setClientMessage] = useState<string | null>(null);
   const [input, setInput] = useState("");
   /** Nombre del usuario; futuro: hidratar desde BD / sesión al volver con login. */
   const [userName, setUserName] = useState("");
@@ -362,20 +547,25 @@ export default function ReadingPage() {
   const [recentlyDrawnCards, setRecentlyDrawnCards] = useState<string[]>([]);
   /** Reservado para persistencia / cooldown entre cartas. */
   const [lastCardTimestamp, setLastCardTimestamp] = useState<number | null>(null);
-  const [pastReadings, setPastReadings] = useState<StoredReading[]>([]);
-  /** Bloque superior de historial: compacto vs sección expandida (mismo estado al abrir/cerrar). */
-  const [showPreviousReadings, setShowPreviousReadings] = useState(false);
-  const [showHistory, setShowHistory] = useState(false);
-  const [selectedReading, setSelectedReading] = useState<SavedReading | null>(
-    null,
-  );
+  // Local mock history (disabled; use previousReadings from Supabase + accordion only):
+  // const [pastReadings, setPastReadings] = useState<StoredReading[]>([]);
+  // const [showPreviousReadings, setShowPreviousReadings] = useState(false);
+  // const [showHistory, setShowHistory] = useState(false);
+  // const [selectedReading, setSelectedReading] = useState<SavedReading | null>(null);
   const [busy, setBusy] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
   const [showTyping, setShowTyping] = useState(false);
+  const [previousReadings, setPreviousReadings] = useState<
+    SupabaseReadingRow[]
+  >([]);
+  const [showPrevious, setShowPrevious] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const messagesContentRef = useRef<HTMLDivElement>(null);
-  const pastReadingsSectionRef = useRef<HTMLElement | null>(null);
+  // const pastReadingsSectionRef = useRef<HTMLElement | null>(null);
   const lastMessageRef = useRef<HTMLDivElement | null>(null);
+  const afterOnboardingUserMessageCountRef = useRef(0);
+  const paywallRedirectScheduledRef = useRef(false);
+  const resumeRestoredRef = useRef(false);
 
   /** Futuro: `session?.user?.image ?? null` desde el proveedor de auth. */
   const userImageUrlFromAuth: string | null = null;
@@ -400,10 +590,26 @@ export default function ReadingPage() {
 
   /** Mensaje de usuario + input limpio + scroll al fondo (feedback inmediato tipo chat). */
   const flushUserSend = useCallback((text: string) => {
-    setMessages((prev) => [
-      ...prev,
-      { id: newId(), role: "user", content: text },
-    ]);
+    const shouldTriggerUpsell =
+      recordUserMessageAndMaybeTriggerBehaviorUpsell();
+    setMessages((prev) => {
+      const next = [
+        ...prev,
+        { id: newId(), role: "user" as const, content: text },
+      ];
+      if (shouldTriggerUpsell) {
+        return [
+          ...next,
+          {
+            id: newId(),
+            role: "ai" as const,
+            content: pickRandom(UPSELL_MESSAGES),
+            behaviorUpsell: true,
+          },
+        ];
+      }
+      return next;
+    });
     setInput("");
     const el = scrollContainerRef.current;
     if (!el) return;
@@ -422,13 +628,120 @@ export default function ReadingPage() {
   }, [messages, scrollToBottom]);
 
   useEffect(() => {
-    setPastReadings(loadReadings());
+    try {
+      const raw = sessionStorage.getItem(NORYA_RESUME_STATE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as {
+        messages?: ChatMessage[];
+        activeReadingCard?: TarotCard | null;
+        phase?: OnboardingPhase;
+        hasDrawnFirstCard?: boolean;
+        afterOnboardingUserMessageCount?: number;
+        messagesSinceLastCard?: number;
+        clientMessage?: string | null;
+      };
+      if (!parsed.messages || !Array.isArray(parsed.messages)) {
+        sessionStorage.removeItem(NORYA_RESUME_STATE_KEY);
+        return;
+      }
+      resumeRestoredRef.current = true;
+      setMessages(parsed.messages);
+      setActiveReadingCard(
+        parsed.activeReadingCard !== undefined
+          ? parsed.activeReadingCard
+          : null,
+      );
+      if (parsed.phase) {
+        setOnboardingPhase(parsed.phase);
+      }
+      if (typeof parsed.hasDrawnFirstCard === "boolean") {
+        setHasDrawnFirstCard(parsed.hasDrawnFirstCard);
+      }
+      if (typeof parsed.afterOnboardingUserMessageCount === "number") {
+        afterOnboardingUserMessageCountRef.current =
+          parsed.afterOnboardingUserMessageCount;
+      }
+      if (typeof parsed.messagesSinceLastCard === "number") {
+        setMessagesSinceLastCard(parsed.messagesSinceLastCard);
+      }
+      if (parsed.clientMessage !== undefined) {
+        setClientMessage(parsed.clientMessage);
+      }
+      sessionStorage.removeItem(NORYA_RESUME_STATE_KEY);
+    } catch {
+      try {
+        sessionStorage.removeItem(NORYA_RESUME_STATE_KEY);
+      } catch {
+        /* private mode */
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (resumeRestoredRef.current) return;
+    const selected = pickRandom(NAME_QUESTIONS);
+    setClientMessage(selected);
+    setMessages((prev) => {
+      if (prev.length !== 1 || prev[0]?.id !== "welcome") return prev;
+      return [{ ...prev[0], content: selected }, ...prev.slice(1)];
+    });
+  }, []);
+
+  useEffect(() => {
+    // setPastReadings(loadReadings());
     setTimeout(() => {
       lastMessageRef.current?.scrollIntoView({
         behavior: "smooth",
         block: "end",
       });
     }, 100);
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const success = params.get("success");
+    const plan = params.get("plan");
+
+    console.log("Stripe return check:");
+    console.log("success:", success);
+    console.log("plan:", plan);
+
+    if (success === "true" && plan) {
+      try {
+        localStorage.setItem("norya_plan", plan);
+        console.log("Saved plan in localStorage:", plan);
+      } catch {
+        /* private mode */
+      }
+      trackPurchase({ plan });
+      window.history.replaceState({}, document.title, "/reading");
+    }
+  }, []);
+
+  useEffect(() => {
+    let storedPlan: string | null = null;
+    try {
+      storedPlan = localStorage.getItem("norya_plan");
+    } catch {
+      /* private mode */
+    }
+    console.log("Current stored plan:", storedPlan);
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const { data } = await supabase
+          .from("readings")
+          .select("*")
+          .order("created_at", { ascending: false });
+        setPreviousReadings(
+          Array.isArray(data) ? (data as SupabaseReadingRow[]) : [],
+        );
+      } catch (error) {
+        console.error("Error loading readings from Supabase:", error);
+      }
+    })();
   }, []);
 
   useEffect(() => {
@@ -441,7 +754,22 @@ export default function ReadingPage() {
         } = await supabase.auth.getSession();
         if (cancelled) return;
 
+        if (resumeRestoredRef.current) {
+          if (session?.user) {
+            trackCompleteRegistrationOnce(session.user.id);
+            const nameFromAuth = displayNameFromUser(session.user);
+            setUserName(nameFromAuth);
+            try {
+              localStorage.setItem(NORYA_USER_NAME_KEY, nameFromAuth);
+            } catch {
+              /* private mode */
+            }
+          }
+          return;
+        }
+
         if (session?.user) {
+          trackCompleteRegistrationOnce(session.user.id);
           const nameFromAuth = displayNameFromUser(session.user);
           const firstName = firstNameFromDisplayName(nameFromAuth);
           let hasVisited = false;
@@ -457,20 +785,18 @@ export default function ReadingPage() {
           } catch {
             /* private mode */
           }
-          setOnboardingPhase("await_clarity_question");
 
           if (!hasVisited) {
+            const confirmText = pickRandom(NAME_CONFIRMATIONS).replace(
+              "{{name}}",
+              firstName,
+            );
+            setOnboardingPhase("await_name_confirm");
             setMessages([
               {
                 id: newId(),
                 role: "ai",
-                content: `Hola ${firstName}...
-Hay algo en el momento en que llegas aquí que no es casual.
-
-Tómate un instante para respirar...
-y deja que tu pregunta emerja con suavidad.
-
-¿Sobre qué sientes que necesitas claridad ahora?`,
+                content: confirmText,
               },
             ]);
             try {
@@ -479,18 +805,12 @@ y deja que tu pregunta emerja con suavidad.
               /* private mode */
             }
           } else {
+            setOnboardingPhase("await_clarity_question");
             setMessages([
               {
                 id: newId(),
                 role: "ai",
-                content: `${firstName}...
-Siento que algo en tu camino te ha traído de vuelta hasta aquí.
-
-A veces no es la misma pregunta,
-sino una nueva forma de mirarla.
-
-Cuéntame...
-¿qué es lo que hoy se mueve dentro de ti?`,
+                content: pickRandom(RETURN_MESSAGES),
               },
             ]);
           }
@@ -506,7 +826,7 @@ Cuéntame...
             {
               id: newId(),
               role: "ai",
-              content: `Hola de nuevo, ${name}.\n\n¿Sobre qué te gustaría tener claridad hoy?`,
+              content: pickRandom(RETURN_MESSAGES),
             },
           ]);
         }
@@ -521,11 +841,11 @@ Cuéntame...
     };
   }, []);
 
-  useEffect(() => {
-    if (selectedReading) {
-      scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-    }
-  }, [selectedReading]);
+  // useEffect(() => {
+  //   if (selectedReading) {
+  //     scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  //   }
+  // }, [selectedReading]);
 
   useEffect(() => {
     const inner = messagesContentRef.current;
@@ -731,6 +1051,7 @@ Cuéntame...
               userName: userName.trim(),
               card: drawnCard.displayName,
               followUp: false,
+              userStyle: getStoredUserStyle(),
             }),
           });
           const data = (await res.json()) as {
@@ -765,23 +1086,28 @@ Cuéntame...
               },
             ];
           });
+          void saveReadingToSupabase({
+            question: questionText,
+            card: drawnCard.displayName,
+            answer: replyText,
+          });
           setIsTyping(false);
           setTimeout(() => {
             setShowTyping(false);
           }, 150);
-          if (data.cards && data.cards.length > 0) {
-            setPastReadings(
-              appendReading({
-                question: questionText,
-                cards: data.cards.map((c) => ({
-                  name: c.name,
-                  ...(c.position != null ? { position: c.position } : {}),
-                })),
-                reply: replyText,
-                timestamp: Date.now(),
-              }),
-            );
-          }
+          // if (data.cards && data.cards.length > 0) {
+          //   setPastReadings(
+          //     appendReading({
+          //       question: questionText,
+          //       cards: data.cards.map((c) => ({
+          //         name: c.name,
+          //         ...(c.position != null ? { position: c.position } : {}),
+          //       })),
+          //       reply: replyText,
+          //       timestamp: Date.now(),
+          //     }),
+          //   );
+          // }
         } catch {
           setMessages((prev) => {
             const rest = prev.filter((m) => m.id !== finalTypingId);
@@ -1000,6 +1326,7 @@ Cuéntame...
               userName: userName.trim(),
               card: drawnCard.displayName,
               followUp: false,
+              userStyle: getStoredUserStyle(),
             }),
           });
           const data = (await res.json()) as {
@@ -1034,23 +1361,28 @@ Cuéntame...
               },
             ];
           });
+          void saveReadingToSupabase({
+            question: questionText,
+            card: drawnCard.displayName,
+            answer: replyText,
+          });
           setIsTyping(false);
           setTimeout(() => {
             setShowTyping(false);
           }, 150);
-          if (data.cards && data.cards.length > 0) {
-            setPastReadings(
-              appendReading({
-                question: questionText,
-                cards: data.cards.map((c) => ({
-                  name: c.name,
-                  ...(c.position != null ? { position: c.position } : {}),
-                })),
-                reply: replyText,
-                timestamp: Date.now(),
-              }),
-            );
-          }
+          // if (data.cards && data.cards.length > 0) {
+          //   setPastReadings(
+          //     appendReading({
+          //       question: questionText,
+          //       cards: data.cards.map((c) => ({
+          //         name: c.name,
+          //         ...(c.position != null ? { position: c.position } : {}),
+          //       })),
+          //       reply: replyText,
+          //       timestamp: Date.now(),
+          //     }),
+          //   );
+          // }
         } catch {
           setMessages((prev) => {
             const rest = prev.filter((m) => m.id !== finalTypingId);
@@ -1102,6 +1434,7 @@ Cuéntame...
           userName: userName.trim(),
           card: activeReadingCard!.displayName,
           intent: "anticipation",
+          userStyle: getStoredUserStyle(),
         }),
       });
       const data = (await res.json()) as {
@@ -1133,23 +1466,28 @@ Cuéntame...
           },
         ];
       });
+      // void saveReadingToSupabase({
+      //   question: userText,
+      //   card: activeReadingCard!.displayName,
+      //   answer: replyText,
+      // });
       setIsTyping(false);
       setTimeout(() => {
         setShowTyping(false);
       }, 150);
-      if (data.cards && data.cards.length > 0) {
-        setPastReadings(
-          appendReading({
-            question: userText,
-            cards: data.cards.map((c) => ({
-              name: c.name,
-              ...(c.position != null ? { position: c.position } : {}),
-            })),
-            reply: replyText,
-            timestamp: Date.now(),
-          }),
-        );
-      }
+      // if (data.cards && data.cards.length > 0) {
+      //   setPastReadings(
+      //     appendReading({
+      //       question: userText,
+      //       cards: data.cards.map((c) => ({
+      //         name: c.name,
+      //         ...(c.position != null ? { position: c.position } : {}),
+      //       })),
+      //       reply: replyText,
+      //       timestamp: Date.now(),
+      //     }),
+      //   );
+      // }
     } catch {
       setMessages((prev) => {
         const rest = prev.filter((m) => m.id !== typingId);
@@ -1201,6 +1539,7 @@ Cuéntame...
           userName: userName.trim(),
           card: activeReadingCard!.displayName,
           followUp: true,
+          userStyle: getStoredUserStyle(),
           ...(cards.length > 0 ? { previousCards: cards } : {}),
         }),
       });
@@ -1238,6 +1577,11 @@ Cuéntame...
           },
         ];
       });
+      // void saveReadingToSupabase({
+      //   question: userText,
+      //   card: activeReadingCard!.displayName,
+      //   answer: replyText,
+      // });
       setIsTyping(false);
       setTimeout(() => {
         setShowTyping(false);
@@ -1263,6 +1607,54 @@ Cuéntame...
   function handleSend() {
     const text = input.trim();
     if (!text || busy) return;
+
+    updateNoryaUserStyleFromMessage(text);
+
+    if (onboardingPhase === "await_name_confirm") {
+      flushUserSend(text);
+      const trimmed = text.trim();
+      if (trimmed && trimmed !== userName.trim()) {
+        setUserName(trimmed);
+        try {
+          localStorage.setItem(NORYA_USER_NAME_KEY, trimmed);
+        } catch {
+          /* private mode */
+        }
+      }
+      setBusy(true);
+      const typingId = newId();
+      const pauseBeforeTyping = 450;
+      const typingVisible = 950;
+
+      setTimeout(() => {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: typingId,
+            role: "ai",
+            content: TYPING.escribiendo,
+            isTyping: true,
+          },
+        ]);
+      }, pauseBeforeTyping);
+
+      setTimeout(() => {
+        setMessages((prev) => {
+          const rest = prev.filter((m) => m.id !== typingId);
+          return [
+            ...rest,
+            {
+              id: newId(),
+              role: "ai",
+              content: pickRandom(RETURN_MESSAGES),
+            },
+          ];
+        });
+        setOnboardingPhase("await_clarity_question");
+        setBusy(false);
+      }, pauseBeforeTyping + typingVisible);
+      return;
+    }
 
     if (onboardingPhase === "await_name") {
       flushUserSend(text);
@@ -1298,7 +1690,7 @@ Cuéntame...
             {
               id: newId(),
               role: "ai",
-              content: `Gracias, ${displayName}.\n\nAhora sí...\nTómate un momento y dime,\n¿sobre qué te gustaría tener claridad hoy?`,
+              content: pickRandom(RETURN_MESSAGES),
             },
           ];
         });
@@ -1310,6 +1702,7 @@ Cuéntame...
 
     if (onboardingPhase === "await_clarity_question") {
       flushUserSend(text);
+      afterOnboardingUserMessageCountRef.current += 1;
       setOnboardingPhase("after_onboarding");
       startRitualFlow(text);
       return;
@@ -1317,7 +1710,65 @@ Cuéntame...
 
     if (onboardingPhase === "after_onboarding") {
       if (hasDrawnFirstCard) {
+        const nextCount = afterOnboardingUserMessageCountRef.current + 1;
+        let storedPlan: string | null = null;
+        try {
+          storedPlan = localStorage.getItem("norya_plan");
+        } catch {
+          /* private mode */
+        }
+        console.log("Paywall check - current plan:", storedPlan);
+        if (nextCount >= FREE_AFTER_ONBOARDING_MESSAGE_THRESHOLD) {
+          if (!paywallRedirectScheduledRef.current) {
+            paywallRedirectScheduledRef.current = true;
+            setInput("");
+            setMessages((prev) => {
+              try {
+                sessionStorage.setItem(
+                  NORYA_RESUME_STATE_KEY,
+                  JSON.stringify({
+                    messages: prev,
+                    activeReadingCard,
+                    phase: onboardingPhase,
+                    hasDrawnFirstCard,
+                    afterOnboardingUserMessageCount:
+                      afterOnboardingUserMessageCountRef.current,
+                    messagesSinceLastCard,
+                    clientMessage,
+                  }),
+                );
+              } catch {
+                /* private mode */
+              }
+              return [
+                ...prev,
+                {
+                  id: newId(),
+                  role: "ai",
+                  content:
+                    "Lo que estás empezando a ver es solo una parte…\nPara seguir profundizando, necesitas desbloquear tu lectura.",
+                },
+              ];
+            });
+            setTimeout(() => {
+              window.location.href = "/paywall";
+            }, 800 + Math.random() * 400);
+          }
+          return;
+        }
+        afterOnboardingUserMessageCountRef.current += 1;
         flushUserSend(text);
+        if (nextCount === 6) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: newId(),
+              role: "ai",
+              content:
+                "Siento que estamos llegando a una parte más profunda…\ncomo si algo empezara a revelarse, pero aún no del todo…",
+            },
+          ]);
+        }
         const nextSince = messagesSinceLastCard + 1;
         setMessagesSinceLastCard(nextSince);
         const score = computeStrongMomentScore(text, nextSince);
@@ -1337,7 +1788,9 @@ Cuéntame...
   const inputPlaceholder =
     onboardingPhase === "await_name"
       ? "Escribe tu nombre..."
-      : "¿Sobre qué buscas claridad?";
+      : onboardingPhase === "await_name_confirm"
+        ? "Confirma o escribe tu nombre…"
+        : "¿Sobre qué buscas claridad?";
 
   const previousMessages = messages.filter((m) => m.isHistory);
   const currentMessages = messages.filter((m) => !m.isHistory);
@@ -1356,138 +1809,72 @@ Cuéntame...
           ref={scrollContainerRef}
           className="reading-scroll min-h-[calc(100vh-7rem)] space-y-5 overflow-y-auto px-4 py-6 pb-32"
         >
-          <div ref={messagesContentRef} className="space-y-5">
-          {pastReadings.length > 0 && !showPreviousReadings ? (
-            <div className="flex justify-center py-1">
-              <button
-                type="button"
-                onClick={() => {
-                  scrollContainerRef.current?.scrollTo({
-                    top: 0,
-                    behavior: "smooth",
-                  });
-                  setTimeout(() => {
-                    setShowPreviousReadings(true);
-                    setShowHistory(true);
-                  }, PREVIOUS_READINGS_SCROLL_DELAY_MS);
-                }}
-                className="text-sm text-neutral-400 transition hover:text-neutral-200"
-              >
-                Lecturas anteriores ↓
-              </button>
-            </div>
-          ) : null}
-          {pastReadings.length > 0 && showPreviousReadings ? (
-            <section
-              ref={pastReadingsSectionRef}
-              className="rounded-xl border border-white/10 bg-neutral-900/60 px-3 py-3"
-              aria-labelledby="past-readings-heading"
+          <section
+            className="rounded-xl border border-white/10 bg-neutral-900/45 px-3 py-3 ring-1 ring-white/5"
+            aria-label="Lecturas guardadas en tu cuenta"
+          >
+            <button
+              type="button"
+              onClick={() => setShowPrevious((prev) => !prev)}
+              className="flex w-full items-center justify-between gap-2 text-left text-sm text-neutral-300 transition hover:text-neutral-100"
             >
-              <button
-                type="button"
-                id="past-readings-heading"
-                aria-expanded={showHistory}
-                aria-controls="past-readings-list"
-                onClick={() => {
-                  setShowPreviousReadings(true);
-                  setShowHistory((prev) => !prev);
-                }}
-                className="text-sm text-neutral-400 transition hover:text-neutral-200"
-              >
-                Lecturas anteriores {showHistory ? "↑" : "↓"}
-              </button>
-              {showHistory ? (
-                <div id="past-readings-list" className="mt-3 space-y-2">
-                  <ul className="space-y-2">
-                    {pastReadings.map((r, idx) => (
-                      <li
-                        key={`${r.timestamp}-${idx}`}
-                        className="border-b border-white/5 pb-3 last:border-b-0 last:pb-0"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setSelectedReading(r)}
-                          className="w-full rounded-lg px-0.5 py-2 text-left outline-none ring-white/20 transition hover:bg-white/5 focus-visible:ring-2"
-                        >
-                          <div>
-                            <p className="line-clamp-2 text-sm font-medium text-neutral-100">
-                              {r.question}
-                            </p>
-                            <p className="mt-1 line-clamp-2 text-xs text-neutral-500">
-                              {r.reply}
-                            </p>
-                            <p className="mt-1 text-xs text-neutral-400">
-                              {new Date(r.timestamp).toLocaleString("es", {
-                                dateStyle: "short",
-                                timeStyle: "short",
-                              })}
-                            </p>
-                          </div>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-              {previousMessages.length > 0 ? (
-                <div className="mt-4 space-y-5">
-                  {previousMessages.map((m) => (
-                    <div key={m.id}>
-                      {m.role === "ai" ? (
-                        <div className="mr-8 flex items-start justify-start gap-2.5">
-                          <AiAvatar />
-                          <div className="min-w-0 max-w-[90%] rounded-2xl bg-neutral-800 px-4 py-3 text-left text-neutral-100 ring-1 ring-white/10">
-                            {m.cardImageSrc ? (
-                              <div className="mb-3 flex justify-center">
-                                <img
-                                  src={m.cardImageSrc}
-                                  alt={m.cardImageAlt ?? ""}
-                                  className="h-auto w-28 rounded-xl shadow-md"
-                                />
-                              </div>
-                            ) : null}
-                            <p
-                              className={`mx-auto max-w-[520px] whitespace-pre-line leading-relaxed tracking-[0.01em] ${
-                                m.isInterpretation ? "text-[16px]" : "text-[15px]"
-                              }`}
-                            >
-                              {m.content}
-                            </p>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="ml-8 flex items-start justify-end gap-2.5">
-                          <div className="min-w-0 max-w-[90%] rounded-2xl bg-neutral-200 px-4 py-3 text-left text-sm leading-relaxed text-neutral-900">
-                            <p className="whitespace-pre-wrap">{m.content}</p>
-                          </div>
-                          <UserAvatar
-                            imageUrl={userImageUrlFromAuth}
-                            name={userName.trim() || null}
-                          />
-                        </div>
-                      )}
+              <span>
+                Lecturas anteriores {showPrevious ? "↑" : "↓"}
+              </span>
+            </button>
+            {showPrevious ? (
+              previousReadings.length === 0 ? (
+                <p className="mt-3 text-sm text-neutral-500">
+                  Tu historial de lecturas aparecerá aquí.
+                </p>
+              ) : (
+                <div className="mt-3 space-y-4">
+                  {previousReadings.map((reading, idx) => (
+                    <div
+                      key={reading.id ?? `${reading.created_at ?? "r"}-${idx}`}
+                      className="border-b border-white/5 pb-4 last:border-b-0 last:pb-0"
+                    >
+                      <div>
+                        <p className="font-semibold text-neutral-100">
+                          {reading.card ?? ""}
+                        </p>
+                        <p className="text-sm opacity-70 text-neutral-300">
+                          {reading.question ?? ""}
+                        </p>
+                        <p className="text-sm text-neutral-200">
+                          {reading.answer ?? ""}
+                        </p>
+                      </div>
                     </div>
                   ))}
                 </div>
-              ) : null}
-              <div className="flex justify-center py-6">
-                <button
-                  type="button"
-                  onClick={() => {
-                    lastMessageRef.current?.scrollIntoView({
-                      behavior: "smooth",
-                      block: "end",
-                    });
-                    setTimeout(() => {
-                      setShowPreviousReadings(false);
-                    }, PREVIOUS_READINGS_SCROLL_DELAY_MS);
-                  }}
-                  className="text-sm text-white/60 transition hover:text-white"
-                >
-                  ↑ Ver menos
-                </button>
-              </div>
-            </section>
+              )
+            ) : null}
+          </section>
+          <div ref={messagesContentRef} className="space-y-5">
+          {previousMessages.length > 0 ? (
+            <div className="space-y-5">
+              {previousMessages.map((m) => (
+                <div key={m.id}>
+                  {m.role === "ai" ? (
+                    <ReadingAiMessageRow
+                      m={m}
+                      onUpsellClick={() => router.push("/paywall")}
+                    />
+                  ) : (
+                    <div className="ml-8 flex items-start justify-end gap-2.5">
+                      <div className="min-w-0 max-w-[90%] rounded-2xl bg-neutral-200 px-4 py-3 text-left text-sm leading-relaxed text-neutral-900">
+                        <p className="whitespace-pre-wrap">{m.content}</p>
+                      </div>
+                      <UserAvatar
+                        imageUrl={userImageUrlFromAuth}
+                        name={userName.trim() || null}
+                      />
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
           ) : null}
           {currentMessages.map((m, index) => {
             const isLast = index === currentMessages.length - 1;
@@ -1497,27 +1884,10 @@ Cuéntame...
                 ref={isLast ? lastMessageRef : undefined}
               >
                 {m.role === "ai" ? (
-                  <div className="mr-8 flex items-start justify-start gap-2.5">
-                    <AiAvatar />
-                    <div className="min-w-0 max-w-[90%] rounded-2xl bg-neutral-800 px-4 py-3 text-left text-neutral-100 ring-1 ring-white/10">
-                      {m.cardImageSrc ? (
-                        <div className="mb-3 flex justify-center">
-                          <img
-                            src={m.cardImageSrc}
-                            alt={m.cardImageAlt ?? ""}
-                            className="h-auto w-28 rounded-xl shadow-md"
-                          />
-                        </div>
-                      ) : null}
-                      <p
-                        className={`mx-auto max-w-[520px] whitespace-pre-line leading-relaxed tracking-[0.01em] ${
-                          m.isInterpretation ? "text-[16px]" : "text-[15px]"
-                        }`}
-                      >
-                        {m.content}
-                      </p>
-                    </div>
-                  </div>
+                  <ReadingAiMessageRow
+                    m={m}
+                    onUpsellClick={() => router.push("/paywall")}
+                  />
                 ) : (
                   <div className="ml-8 flex items-start justify-end gap-2.5">
                     <div className="min-w-0 max-w-[90%] rounded-2xl bg-neutral-200 px-4 py-3 text-left text-sm leading-relaxed text-neutral-900">
@@ -1567,7 +1937,10 @@ Cuéntame...
               onChange={(e) => setInput(e.target.value)}
               placeholder={inputPlaceholder}
               autoComplete={
-                onboardingPhase === "await_name" ? "name" : "off"
+                onboardingPhase === "await_name" ||
+                onboardingPhase === "await_name_confirm"
+                  ? "name"
+                  : "off"
               }
               disabled={busy}
               className="min-w-0 flex-1 rounded-xl border border-white/15 bg-neutral-900 px-3 py-2.5 text-sm text-white placeholder:text-neutral-500 disabled:opacity-50"
@@ -1583,60 +1956,13 @@ Cuéntame...
         </div>
       </div>
 
+      {/* Local saved-reading modal (disabled with local mock history):
       {selectedReading ? (
-        <div
-          className="fixed inset-0 z-[70] flex items-end justify-center bg-black/65 p-4 sm:items-center"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="saved-reading-title"
-          onClick={() => setSelectedReading(null)}
-        >
-          <div
-            className="relative z-10 max-h-[85vh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/10 bg-neutral-950 px-4 py-4 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="mb-3 flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <h2
-                  id="saved-reading-title"
-                  className="text-sm font-semibold text-neutral-100"
-                >
-                  Lectura guardada
-                </h2>
-                <p className="mt-0.5 text-[11px] text-neutral-500">
-                  {new Date(selectedReading.timestamp).toLocaleString("es", {
-                    dateStyle: "medium",
-                    timeStyle: "short",
-                  })}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedReading(null)}
-                className="shrink-0 rounded-lg px-2 py-1 text-sm text-neutral-400 transition hover:bg-white/10 hover:text-neutral-100"
-                aria-label="Cerrar"
-              >
-                ✕
-              </button>
-            </div>
-            <p className="text-[11px] font-medium uppercase tracking-wide text-neutral-500">
-              Tu pregunta
-            </p>
-            <p className="mt-1 whitespace-pre-wrap text-sm text-neutral-200">
-              {selectedReading.question}
-            </p>
-            <MessageCardImagesGrid
-              images={cardImagesFromApiCards(selectedReading.cards)}
-            />
-            <p className="mt-4 text-[11px] font-medium uppercase tracking-wide text-neutral-500">
-              Respuesta
-            </p>
-            <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-neutral-300">
-              {selectedReading.reply}
-            </p>
-          </div>
+        <div ...>
+          ...
         </div>
       ) : null}
+      */}
     </main>
   );
 }

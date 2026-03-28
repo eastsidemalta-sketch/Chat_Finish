@@ -2,26 +2,83 @@ import { NextResponse } from "next/server";
 
 import { tarotCards } from "@/lib/tarotCards";
 
-/** Bloqueo duro: no se llama a OpenAI si la pregunta parece médica/sanitaria. */
-const HEALTH_KEYWORDS = [
-  "salud",
+/** Crisis / riesgo: respuesta fija empática + límite; no OpenAI. */
+const CRISIS_KEYWORDS = [
+  "suicidio",
+  "suicida",
+  "suicid",
+  "autolesion",
+  "autolesión",
+  "matarme",
+  "morirme",
+  "acabar conmigo",
+  "hacerme daño",
+  "hacerme dano",
+  "autolesionarme",
+];
+
+const CRISIS_PHRASES = [
+  "quitarme la vida",
+  "acabar con mi vida",
+  "dejar de existir",
+  "ya no quiero vivir",
+  "quiero morir",
+];
+
+/** Temas médicos / corporales concretos: prefijo al system prompt + lectura simbólica (no respuesta fija). Ansiedad/tristeza emocional no van aquí. */
+const STRICT_MEDICAL_KEYWORDS = [
   "enfermedad",
-  "dolor",
+  "enfermo",
+  "enferma",
   "síntoma",
-  "medico",
+  "sintoma",
+  "diagnostico",
+  "diagnóstico",
+  "medicamento",
+  "medicina",
+  "pastilla",
+  "pastillas",
   "hospital",
-  "ansiedad",
-  "depresion",
-  "embarazo",
-  "cancer",
+  "médico",
+  "medico",
+  "doctor",
+  "doctora",
   "tratamiento",
+  "cancer",
+  "embarazo",
+  "cirugía",
+  "cirugia",
+  "vacuna",
+  "covid",
+  "tumor",
+  "radiografía",
+  "radiografia",
+  "analítica",
+  "analitica",
+  "urgencias",
+  "fiebre",
+  "vomito",
+  "vómito",
+  "mareo",
+];
+
+/** Frases de síntoma físico explícito (además de palabras sueltas). */
+const STRICT_MEDICAL_PHRASES = [
+  "dolor de cabeza",
+  "dolor de pecho",
+  "dolor en el pecho",
+  "dolor abdominal",
 ];
 
 function stripDiacritics(s: string): string {
   return s.normalize("NFD").replace(/\p{M}/gu, "");
 }
 
-const healthKeywordsNormalized = HEALTH_KEYWORDS.map((k) =>
+const crisisKeywordsNormalized = CRISIS_KEYWORDS.map((k) =>
+  stripDiacritics(k.toLowerCase()),
+);
+
+const strictMedicalKeywordsNormalized = STRICT_MEDICAL_KEYWORDS.map((k) =>
   stripDiacritics(k.toLowerCase()),
 );
 
@@ -38,6 +95,66 @@ function textContainsHealthKeyword(
   return re.test(normalizedLowerText);
 }
 
+function textContainsCrisis(normalizedLowerText: string): boolean {
+  if (
+    CRISIS_PHRASES.some((p) =>
+      normalizedLowerText.includes(stripDiacritics(p.toLowerCase())),
+    )
+  ) {
+    return true;
+  }
+  return crisisKeywordsNormalized.some((k) =>
+    textContainsHealthKeyword(normalizedLowerText, k),
+  );
+}
+
+function textContainsStrictMedical(normalizedLowerText: string): boolean {
+  if (
+    STRICT_MEDICAL_PHRASES.some((p) =>
+      normalizedLowerText.includes(stripDiacritics(p.toLowerCase())),
+    )
+  ) {
+    return true;
+  }
+  return strictMedicalKeywordsNormalized.some((k) =>
+    textContainsHealthKeyword(normalizedLowerText, k),
+  );
+}
+
+/** Malestar emocional / mental: no bloquear; matizar tono en el system prompt (tarot / reflexivo). */
+const EMOTIONAL_DISTRESS_KEYWORDS = [
+  "ansiedad",
+  "tristeza",
+  "confusion",
+  "confusión",
+  "miedo",
+  "inseguridad",
+  "inseguro",
+  "insegura",
+  "depresion",
+  "depresivo",
+  "depresiva",
+  "desanimo",
+  "desánimo",
+  "agobiada",
+  "agobiado",
+  "agobio",
+];
+
+const emotionalDistressKeywordsNormalized = EMOTIONAL_DISTRESS_KEYWORDS.map(
+  (k) => stripDiacritics(k.toLowerCase()),
+);
+
+function textContainsEmotionalDistress(normalizedLowerText: string): boolean {
+  return emotionalDistressKeywordsNormalized.some((k) =>
+    textContainsHealthKeyword(normalizedLowerText, k),
+  );
+}
+
+const EMOTIONAL_DISTRESS_SYSTEM_PREFIX = `The user is expressing emotional or mental discomfort (stress, fear, sadness, confusion, insecurity, etc.). This is NOT a request for medical diagnosis or treatment. Respond with warmth, calm, and humanity — never cold or abrupt. First acknowledge the emotional layer softly; stay in tarot / symbolic / reflective mode: interpret feelings through the cards and inner life, without diagnosing, without naming illnesses, without suggesting therapies or medication. Keep immersion; avoid robotic refusals; do not end the conversation abruptly.
+
+`;
+
 /** Frases emocionales / físicas leves: no bloquear; reforzar el system prompt. */
 const SOFT_HEALTH_PHRASES = [
   "me siento mal",
@@ -50,8 +167,44 @@ const softHealthPhrasesNormalized = SOFT_HEALTH_PHRASES.map((p) =>
   stripDiacritics(p.toLowerCase()),
 );
 
-const SOFT_HEALTH_SYSTEM_PREFIX =
-  "You must NOT give any medical advice, diagnosis, or health-related interpretation. If the user mentions feeling unwell, gently encourage seeking professional medical help and shift focus to emotional or introspective aspects.\n\n";
+/** Cuando el mensaje toca salud/cuerpo con palabras clave estrictas: la respuesta sigue en OpenAI con este prefijo (no cierre abrupto). */
+const STRICT_MEDICAL_SYSTEM_PREFIX = `The user's message touches on medical, bodily, or clinical topics (symptoms, doctors, medication, diagnosis, hospitals, etc.). You must NEVER give medical advice, diagnose, suggest treatments, or interpret symptoms as medical facts.
+
+Structure your reply in Spanish in this order — warm, human, never abrupt; do NOT end the conversation right after the boundary:
+
+1) FIRST acknowledge the emotional and human layer: how what they live affects them inside (you may echo a tone like: sensing that what they are going through also touches how they feel inside).
+
+2) THEN gently introduce the boundary: some things about the body and clinical health are best seen with a qualified professional — frame it as care, not rejection.
+
+3) THEN bridge back to reflection: there is also a subtler layer in all of this that deserves to be heard — and CONTINUE with the full tarot / symbolic interpretation as the main body of your answer (using the card(s) and spread instructions below). The symbolic reading must follow; do not stop after only the boundary.
+
+Never sound cold or robotic. Never close with only a refusal.
+
+`;
+
+const SOFT_HEALTH_SYSTEM_PREFIX = `The user may mention vague physical unease or not feeling well in the body. You must NEVER give medical advice, diagnosis, treatment suggestions, or interpret symptoms as medical facts.
+
+Structure your reply in Spanish: FIRST acknowledge the emotional weight of what they share; THEN gently note that persistent or worrying physical symptoms belong with a qualified professional (warmly); THEN bring the conversation back to emotional and symbolic tarot reflection — continue with the reading below, do not end abruptly. Tone: warm, calm, human — never robotic blocking language.
+
+`;
+
+const EMOTIONAL_STYLE_PREFIX = `Responde con un tono cálido, empático y profundo, conectando con lo emocional del usuario, usando lenguaje suave y envolvente.
+
+`;
+
+const DIRECT_STYLE_PREFIX = `Responde de forma clara, directa y comprensible, manteniendo un tono humano pero sin exceso de metáforas.
+
+`;
+
+const BALANCED_STYLE_PREFIX = `Responde con un equilibrio entre claridad y profundidad, manteniendo el estilo de Norya.
+
+`;
+
+function noryaStylePrefix(style: string): string {
+  if (style === "emotional") return EMOTIONAL_STYLE_PREFIX;
+  if (style === "direct") return DIRECT_STYLE_PREFIX;
+  return BALANCED_STYLE_PREFIX;
+}
 
 function drawRandomCards(count: number) {
   const deck = [...tarotCards];
@@ -198,6 +351,7 @@ export async function POST(request: Request) {
       previousCards?: { name: string; position?: string }[];
       followUp?: unknown;
       intent?: unknown;
+      userStyle?: unknown;
     };
 
     const userQuestion =
@@ -209,6 +363,13 @@ export async function POST(request: Request) {
         : "la carta revelada";
     const isFollowUp = body.followUp === true;
     const isAnticipation = body.intent === "anticipation";
+
+    const userStyleRaw =
+      typeof body.userStyle === "string" ? body.userStyle.trim() : "";
+    const userStyleForPrompt =
+      userStyleRaw === "emotional" || userStyleRaw === "direct"
+        ? userStyleRaw
+        : "balanced";
 
     let spreadCards: { name: string; position: string }[] = Array.isArray(
       body.cards,
@@ -239,16 +400,22 @@ export async function POST(request: Request) {
     }
 
     const lowerQ = stripDiacritics(userQuestion.toLowerCase());
-    const isHealth = healthKeywordsNormalized.some((k) =>
-      textContainsHealthKeyword(lowerQ, k),
-    );
-    if (isHealth) {
+
+    if (textContainsCrisis(lowerQ)) {
       return NextResponse.json({
-        reply:
-          "Para cualquier tema relacionado con la salud, es importante consultar con un profesional médico o una institución sanitaria cualificada.",
+        reply: `Puedo sentir que lo que estás atravesando te afecta muy adentro, y que no es ligero…
+
+Hay momentos en los que lo que sentimos pide acompañamiento profesional y seguro, sobre todo cuando hay riesgo o pensamientos de hacerte daño. Desde aquí no puedo orientarte sobre crisis o daño — no por distancia, sino porque mereces ayuda hecha a medida.
+
+Si estás en peligro inmediato, contacta con emergencias (112 en España) o con una línea de crisis o de salud mental en tu zona.
+
+Y cuando puedas, este espacio sigue abierto para lo simbólico y lo emocional: lo que duele por dentro también puede nombrarse con calma, sin sustituir nunca a un profesional.`,
       });
     }
 
+    const hasStrictMedical = textContainsStrictMedical(lowerQ);
+
+    const hasEmotionalDistress = textContainsEmotionalDistress(lowerQ);
     const hasSoftHealth = softHealthPhrasesNormalized.some((p) =>
       lowerQ.includes(p),
     );
@@ -300,8 +467,16 @@ ${userQuestion.trim()}`;
     } else {
       systemPrompt = buildInitialReadingSystemPrompt(card);
     }
-    if (hasSoftHealth) {
-      systemPrompt = SOFT_HEALTH_SYSTEM_PREFIX + systemPrompt;
+    systemPrompt = noryaStylePrefix(userStyleForPrompt) + systemPrompt;
+    if (hasStrictMedical) {
+      systemPrompt = STRICT_MEDICAL_SYSTEM_PREFIX + systemPrompt;
+    } else {
+      if (hasEmotionalDistress) {
+        systemPrompt = EMOTIONAL_DISTRESS_SYSTEM_PREFIX + systemPrompt;
+      }
+      if (hasSoftHealth) {
+        systemPrompt = SOFT_HEALTH_SYSTEM_PREFIX + systemPrompt;
+      }
     }
     const requestBody = {
       model: modelName,
