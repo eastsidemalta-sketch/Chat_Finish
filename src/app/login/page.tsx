@@ -2,7 +2,7 @@ import { signIn } from "@/lib/auth";
 
 async function continueWithGoogle() {
   "use server";
-  await signIn("google", { redirectTo: "/" });
+  await signIn("google", { redirectTo: "/chat" });
 }
 
 export default function LoginPage() {

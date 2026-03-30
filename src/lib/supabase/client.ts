@@ -17,6 +17,9 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
 export async function signInWithGoogle() {
   const { error } = await supabase.auth.signInWithOAuth({
     provider: "google",
+    options: {
+      redirectTo: `${typeof window !== "undefined" ? window.location.origin : ""}/chat`,
+    },
   });
 
   if (error) {
@@ -28,6 +31,9 @@ export async function signInWithGoogle() {
 export async function signInWithFacebook() {
   const { error } = await supabase.auth.signInWithOAuth({
     provider: "facebook",
+    options: {
+      redirectTo: `${typeof window !== "undefined" ? window.location.origin : ""}/chat`,
+    },
   });
 
   if (error) {
@@ -43,7 +49,7 @@ export async function signInWithEmailMagicLink(email: string) {
   const { error } = await supabase.auth.signInWithOtp({
     email: trimmed,
     options: {
-      emailRedirectTo: `${typeof window !== "undefined" ? window.location.origin : ""}/`,
+      emailRedirectTo: `${typeof window !== "undefined" ? window.location.origin : ""}/chat`,
     },
   });
 

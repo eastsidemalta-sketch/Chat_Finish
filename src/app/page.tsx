@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Image from "next/image";
+import Link from "next/link";
 import {
   signInWithEmailMagicLink,
   signInWithFacebook,
@@ -32,7 +33,7 @@ export default function Home() {
 
         if (session?.user) {
           trackCompleteRegistrationOnce(session.user.id);
-          window.location.href = `/reading${window.location.search}`;
+          window.location.href = `/chat${window.location.search}`;
         }
       } finally {
         setCheckingSession(false);
@@ -56,8 +57,22 @@ export default function Home() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-[#F7F7F8] px-6">
-      <div className="flex flex-col items-center">
+    <main className="flex min-h-screen flex-col bg-[#F7F7F8] px-6">
+      <header className="flex w-full justify-end pt-6">
+        <button
+          type="button"
+          onClick={() => {
+            setAuthModalOpen(true);
+            setEmailExpanded(false);
+            setEmail("");
+          }}
+          className="text-sm text-neutral-700 opacity-70 transition hover:opacity-100"
+        >
+          Acceder
+        </button>
+      </header>
+
+      <div className="flex flex-1 flex-col items-center justify-center">
         <h1 className="mb-8 text-5xl font-semibold tracking-tight text-black sm:text-6xl">
           NORYA<span className="text-gray-400">.ai</span>
         </h1>
@@ -81,17 +96,17 @@ export default function Home() {
             Accedi e inizia subito a usare Norya
           </p>
 
-          <button
-            type="button"
-            onClick={() => {
-              setAuthModalOpen(true);
-              setEmailExpanded(false);
-              setEmail("");
-            }}
-            className="rounded-full bg-neutral-800 px-8 py-3.5 text-base font-semibold text-white shadow-lg"
-          >
-            Comenzar
-          </button>
+          <div className="flex flex-col items-center gap-2">
+            <Link
+              href="/chat"
+              className="rounded-full bg-neutral-800 px-8 py-3.5 text-base font-semibold text-white shadow-lg"
+            >
+              Comenzar tu lectura
+            </Link>
+            <p className="max-w-xs text-sm text-neutral-500">
+              Descubre qué está intentando revelarse para ti hoy.
+            </p>
+          </div>
         </div>
       </div>
 
