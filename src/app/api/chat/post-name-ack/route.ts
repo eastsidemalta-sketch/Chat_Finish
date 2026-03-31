@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 
+import type { AppLocale } from "@/lib/i18n/config";
+import { FALLBACK_LOCALE, normalizeLocale } from "@/lib/i18n/config";
 import { buildPostNameAckSystemPrompt } from "@/lib/chat-endpoint/post-name-ack-prompt";
 import { callOpenAIChat } from "@/lib/chat-endpoint/call-openai";
 
@@ -25,8 +27,17 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "firstName required" }, { status: 400 });
   }
 
-  const systemPrompt = buildPostNameAckSystemPrompt();
-  const userPrompt = `El usuario escribió su nombre. Usa SOLO este texto como primer nombre para la primera línea (con puntos suspensivos): ${raw}`;
+  const localeRaw = (body as { locale?: unknown }).locale;
+  const locale: AppLocale =
+    typeof localeRaw === "string" ? normalizeLocale(localeRaw) : FALLBACK_LOCALE;
+
+  const systemPrompt = buildPostNameAckSystemPrompt(locale);
+  const userPromptByLocale: Record<AppLocale, string> = {
+    en: `The user wrote their name. Use ONLY this text as the first name for the first line (with ellipsis): ${raw}`,
+    it: `L'utente ha scritto il nome. Usa SOLO questo testo come nome per la prima riga (con puntini di sospensione): ${raw}`,
+    es: `El usuario escribió su nombre. Usa SOLO este texto como primer nombre para la primera línea (con puntos suspensivos): ${raw}`,
+  };
+  const userPrompt = userPromptByLocale[locale] ?? userPromptByLocale.en;
 
   const ai = await callOpenAIChat({
     systemPrompt,

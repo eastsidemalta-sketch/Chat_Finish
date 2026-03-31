@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
+import type { AppLocale } from "@/lib/i18n/config";
+import { FALLBACK_LOCALE, normalizeLocale } from "@/lib/i18n/config";
+import { tChat } from "@/lib/i18n/dictionaries";
 import { assignVariant } from "@/lib/experiments/assignVariant";
 import { buildChatSystemPrompt } from "@/lib/chat-endpoint/build-system-prompt";
 import { callOpenAIChat } from "@/lib/chat-endpoint/call-openai";
@@ -213,9 +216,13 @@ export async function POST(req: Request) {
   };
 console.log("USER ID 👉", userId);
   let userMessage: string;
+  let locale: AppLocale = FALLBACK_LOCALE;
   try {
     const body = await req.json();
     console.log("API BODY 👉", body);
+    const localeRaw = (body as { locale?: unknown }).locale;
+    locale =
+      typeof localeRaw === "string" ? normalizeLocale(localeRaw) : FALLBACK_LOCALE;
     const message =
       typeof (body as { message?: unknown }).message === "string"
         ? (body as { message: string }).message.trim()
@@ -524,6 +531,7 @@ console.log("USER ID 👉", userId);
     historyLength: openaiMessages.length,
     variant_type,
     introPhase: prevCount === 0,
+    locale,
   });
   if (hasCard && cards[0]?.name) {
     systemPrompt = `${systemPrompt}\n\n---\nCard provided by the system for this turn (use ONLY this card name in your interpretation): ${cards[0].name}`;
@@ -550,9 +558,7 @@ console.log("SYSTEM PROMPT 👉", systemPrompt);
   const firstCardAfterIntro =
     hasCard && prevCount === 0 && assistantCountBefore === 2;
   if (firstCardAfterIntro) {
-    reply =
-      "Adesso le carte entrano in gioco: non è più solo una conversazione, è il momento in cui qualcosa si mostra.\n\n" +
-      reply;
+    reply = tChat(locale, "cardIntroPrefix") + reply;
   }
   console.log("[chat API] MODEL REPLY:", reply);
 

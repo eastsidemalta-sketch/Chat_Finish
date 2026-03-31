@@ -13,8 +13,11 @@ import {
   captureUtmFromSearch,
   trackCompleteRegistrationOnce,
 } from "@/lib/tracking";
+import { useLocale } from "@/contexts/locale-context";
+import { tHome } from "@/lib/i18n/dictionaries";
 
 export default function Home() {
+  const { locale } = useLocale();
   const [checkingSession, setCheckingSession] = useState(true);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [emailExpanded, setEmailExpanded] = useState(false);
@@ -68,7 +71,7 @@ export default function Home() {
           }}
           className="text-sm text-neutral-700 opacity-70 transition hover:opacity-100"
         >
-          Acceder
+          {tHome(locale, "acceder")}
         </button>
       </header>
 
@@ -89,11 +92,11 @@ export default function Home() {
           </div>
 
           <h2 className="text-3xl font-semibold text-neutral-900">
-            Inizia la tua esperienza
+            {tHome(locale, "heroTitle")}
           </h2>
 
           <p className="text-neutral-600">
-            Accedi e inizia subito a usare Norya
+            {tHome(locale, "heroLead")}
           </p>
 
           <div className="flex flex-col items-center gap-2">
@@ -101,10 +104,10 @@ export default function Home() {
               href="/chat"
               className="rounded-full bg-neutral-800 px-8 py-3.5 text-base font-semibold text-white shadow-lg"
             >
-              Comenzar tu lectura
+              {tHome(locale, "ctaPrimary")}
             </Link>
             <p className="max-w-xs text-sm text-neutral-500">
-              Descubre qué está intentando revelarse para ti hoy.
+              {tHome(locale, "ctaHint")}
             </p>
           </div>
         </div>
@@ -128,20 +131,20 @@ export default function Home() {
                 id="auth-modal-title"
                 className="text-lg font-semibold text-neutral-900"
               >
-                Accedi
+                {tHome(locale, "modalTitle")}
               </h2>
               <button
                 type="button"
                 onClick={() => setAuthModalOpen(false)}
                 className="rounded-lg px-2 py-1 text-sm text-neutral-500 transition hover:bg-neutral-100 hover:text-neutral-800"
-                aria-label="Cerrar"
+                aria-label={tHome(locale, "modalClose")}
               >
                 ✕
               </button>
             </div>
 
             <p className="mb-5 text-sm text-neutral-600">
-              Elige cómo quieres continuar
+              {tHome(locale, "modalLead")}
             </p>
 
             <div className="flex flex-col gap-3">
@@ -157,7 +160,7 @@ export default function Home() {
                   width={20}
                   height={20}
                 />
-                Continuar con Google
+                {tHome(locale, "continueGoogle")}
               </button>
 
               <button
@@ -172,7 +175,7 @@ export default function Home() {
                   width={20}
                   height={20}
                 />
-                Continuar con Facebook
+                {tHome(locale, "continueFacebook")}
               </button>
 
               {!emailExpanded ? (
@@ -181,12 +184,12 @@ export default function Home() {
                   onClick={() => setEmailExpanded(true)}
                   className="flex h-12 w-full items-center justify-center rounded-xl border border-neutral-300 bg-white font-medium text-neutral-900 transition hover:bg-neutral-50"
                 >
-                  Continuar con email
+                  {tHome(locale, "continueEmail")}
                 </button>
               ) : (
                 <div className="flex flex-col gap-2 rounded-xl border border-neutral-200 bg-neutral-50/80 p-3">
                   <label className="text-left text-xs font-medium text-neutral-600">
-                    Correo
+                    {tHome(locale, "emailLabel")}
                   </label>
                   <input
                     type="email"
@@ -194,7 +197,7 @@ export default function Home() {
                     autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="tu@email.com"
+                    placeholder={tHome(locale, "emailPlaceholder")}
                     className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 outline-none ring-neutral-400/20 focus:ring-2"
                   />
                   <button
@@ -203,7 +206,7 @@ export default function Home() {
                     disabled={!email.trim()}
                     className="mt-1 h-11 rounded-lg bg-neutral-900 text-sm font-medium text-white transition hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    Enviar enlace mágico
+                    {tHome(locale, "magicLink")}
                   </button>
                 </div>
               )}

@@ -1,5 +1,7 @@
 "use client";
 
+import { useLocale } from "@/contexts/locale-context";
+import { tChat, tHome } from "@/lib/i18n/dictionaries";
 import { supabase } from "@/lib/supabase/client";
 
 type LoginModalProps = {
@@ -8,6 +10,8 @@ type LoginModalProps = {
 };
 
 export default function LoginModal({ isOpen, onClose }: LoginModalProps) {
+  const { locale } = useLocale();
+
   if (!isOpen) return null;
 
   return (
@@ -22,7 +26,7 @@ export default function LoginModal({ isOpen, onClose }: LoginModalProps) {
           type="button"
           onClick={onClose}
           className="absolute right-3 top-3 flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-lg leading-none text-neutral-400 transition hover:bg-white/10 hover:text-neutral-100"
-          aria-label="Cerrar"
+          aria-label={tHome(locale, "modalClose")}
         >
           ✕
         </button>
@@ -30,7 +34,7 @@ export default function LoginModal({ isOpen, onClose }: LoginModalProps) {
           id="login-modal-title"
           className="pr-8 text-[15px] leading-relaxed text-neutral-100"
         >
-          Accede para continuar tu lectura ✨
+          {tChat(locale, "loginModalLead")}
         </p>
         <div className="mt-6 flex flex-col gap-2">
           <button
@@ -46,21 +50,21 @@ export default function LoginModal({ isOpen, onClose }: LoginModalProps) {
             }}
             className="cursor-pointer rounded-xl bg-white/10 px-4 py-3 text-sm font-medium text-neutral-100 ring-1 ring-white/15 transition hover:bg-white/15"
           >
-            Continuar con Google
+            {tChat(locale, "softLoginGoogle")}
           </button>
           <button
             type="button"
             onClick={() => console.log("login clicked")}
             className="cursor-pointer rounded-xl bg-white/10 px-4 py-3 text-sm font-medium text-neutral-100 ring-1 ring-white/15 transition hover:bg-white/15"
           >
-            Continuar con Facebook
+            {tChat(locale, "softLoginFacebook")}
           </button>
           <button
             type="button"
             onClick={() => console.log("login clicked")}
             className="cursor-pointer rounded-xl bg-white/10 px-4 py-3 text-sm font-medium text-neutral-100 ring-1 ring-white/15 transition hover:bg-white/15"
           >
-            Continuar con Email
+            {tChat(locale, "softLoginEmail")}
           </button>
         </div>
       </div>

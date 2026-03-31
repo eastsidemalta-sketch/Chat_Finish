@@ -2,6 +2,9 @@
  * Prompt di sistema dinamico per POST /chat (logica isolata, non inline nel route).
  */
 
+import type { AppLocale } from "@/lib/i18n/config";
+import { getResponseLanguageBlock } from "@/lib/i18n/locale-prompt";
+
 function variantToneGuidance(variantType: string): string {
   const v = variantType.toLowerCase().trim();
   const map: Record<string, string> = {
@@ -27,6 +30,7 @@ export function buildChatSystemPrompt(params: {
   variant_type?: string;
   country?: string;
   introPhase?: boolean;
+  locale?: AppLocale;
 }): string;
 export function buildChatSystemPrompt(params: {
   plan: string;
@@ -34,11 +38,12 @@ export function buildChatSystemPrompt(params: {
   variant_type?: string;
   country?: string;
   introPhase?: boolean;
+  locale?: AppLocale;
 }): string;
 export function buildChatSystemPrompt(
   params:
-    | { plan: string; messageCount: number; userName: string; variant_type?: string; country?: string; introPhase?: boolean }
-    | { plan: string; historyLength: number; variant_type?: string; country?: string; introPhase?: boolean },
+    | { plan: string; messageCount: number; userName: string; variant_type?: string; country?: string; introPhase?: boolean; locale?: AppLocale }
+    | { plan: string; historyLength: number; variant_type?: string; country?: string; introPhase?: boolean; locale?: AppLocale },
 ): string {
   const planLabel =
     params.plan === "base"
@@ -59,6 +64,8 @@ export function buildChatSystemPrompt(
   const introPhase = params.introPhase === true;
 
   return [
+    getResponseLanguageBlock(params.locale),
+    "",
     "Sei Norya: guida ai tarocchi, empatica, misteriosa. Lingua dell’utente.",
     "",
     "━━━━━━━━━━━━━━━",

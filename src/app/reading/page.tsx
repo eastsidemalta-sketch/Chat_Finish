@@ -6,10 +6,13 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
 
+import { useLocale } from "@/contexts/locale-context";
+import { pickSoftLoginCopy, tChat } from "@/lib/i18n/dictionaries";
 import { tarotCards, type TarotCard } from "@/lib/tarotCards";
 import { NORYA_USER_NAME_KEY } from "@/lib/readingsStorage";
 // Local mock history (disabled; Supabase is the source of truth):
@@ -519,6 +522,7 @@ type OnboardingPhase =
   | "after_onboarding";
 
 export default function ReadingPage() {
+  const { locale } = useLocale();
   const router = useRouter();
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
     {
@@ -1858,10 +1862,15 @@ export default function ReadingPage() {
 
   const inputPlaceholder =
     onboardingPhase === "await_name"
-      ? "Escribe tu nombre..."
+      ? tChat(locale, "readingNamePlaceholder")
       : onboardingPhase === "await_name_confirm"
-        ? "Confirma o escribe tu nombre…"
-        : "¿Sobre qué buscas claridad?";
+        ? tChat(locale, "readingNameConfirmPlaceholder")
+        : tChat(locale, "inputPlaceholder");
+
+  const loginSoftMessage = useMemo(() => {
+    if (!showLogin) return "";
+    return pickSoftLoginCopy(locale);
+  }, [showLogin, locale]);
 
   const previousMessages = messages.filter((m) => m.isHistory);
   const currentMessages = messages.filter((m) => !m.isHistory);
@@ -2021,7 +2030,7 @@ export default function ReadingPage() {
               disabled={busy}
               className="shrink-0 rounded-xl bg-white px-4 py-2.5 text-sm font-medium text-neutral-950 disabled:opacity-50"
             >
-              Enviar
+              {tChat(locale, "send")}
             </button>
           </form>
         </div>
@@ -2030,39 +2039,36 @@ export default function ReadingPage() {
       {showLogin && (
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md">
           <div className="pointer-events-auto bg-neutral-900 text-white p-6 rounded-2xl max-w-sm w-full text-center">
-            <p className="mb-4 leading-relaxed">
-              Esta lectura ya está revelando algo importante…
-              <br />
-              Si quieres guardar lo que estás viendo
-              <br />
-              y volver a ello cuando quieras,
-              <br />
-              puedes acceder ahora ✨
+            <p className="mb-4 whitespace-pre-line leading-relaxed">
+              {loginSoftMessage}
             </p>
 
             <button
               className="w-full mb-2 py-3 rounded-xl bg-white text-black"
+              type="button"
               onClick={async () =>
                 await supabase.auth.signInWithOAuth({ provider: "google" })
               }
             >
-              Continuar con Google
+              {tChat(locale, "softLoginGoogle")}
             </button>
 
             <button
               className="w-full mb-2 py-3 rounded-xl bg-blue-600 text-white"
+              type="button"
               onClick={async () =>
                 await supabase.auth.signInWithOAuth({ provider: "facebook" })
               }
             >
-              Continuar con Facebook
+              {tChat(locale, "softLoginFacebook")}
             </button>
 
             <button
               className="w-full py-3 rounded-xl bg-neutral-700 text-white"
+              type="button"
               onClick={() => alert("Magic email flow here")}
             >
-              Continuar con Email
+              {tChat(locale, "softLoginEmail")}
             </button>
           </div>
         </div>

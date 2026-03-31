@@ -41,6 +41,8 @@ body {
 /* Lectura: transición suave en la zona scroll (footer fijo no hereda). */
 .reading-scroll {
   transition: filter 300ms ease;
+  /* Evita che il browser “fissi” la posizione quando entra nuovo contenuto (chat): altrimenti dopo uno scroll manuale il nostro scrollTop in fondo smette di funzionare. */
+  overflow-anchor: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .reading-scroll {

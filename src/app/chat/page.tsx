@@ -4,14 +4,23 @@ import Image from "next/image";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 
+import { useLocale } from "@/contexts/locale-context";
+import { FALLBACK_LOCALE } from "@/lib/i18n/config";
+import { detectLocaleFromUserText } from "@/lib/i18n/detect-language";
+import {
+  pickPostNameFallback,
+  pickSoftLoginCopy,
+  tChat,
+} from "@/lib/i18n/dictionaries";
 import { signInWithGoogle, supabase } from "@/lib/supabase/client";
 
-type Role = "ai" | "ai" | "user";
+type Role = "ai" | "user";
 
 type TarotCardInMessage = {
   name: string;
@@ -62,9 +71,10 @@ function AiAvatar() {
 type UserAvatarProps = {
   imageUrl?: string | null;
   name: string | null | undefined;
+  fallbackLabel: string;
 };
 
-function UserAvatar({ imageUrl, name }: UserAvatarProps) {
+function UserAvatar({ imageUrl, name, fallbackLabel }: UserAvatarProps) {
   const initials = avatarInitialsFromName(name);
   if (imageUrl) {
     return (
@@ -83,7 +93,7 @@ function UserAvatar({ imageUrl, name }: UserAvatarProps) {
   return (
     <div
       className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-neutral-600 text-[11px] font-semibold uppercase tracking-wide text-neutral-100 ring-1 ring-white/15"
-      aria-label={name?.trim() ? name.trim() : "Usuario"}
+      aria-label={name?.trim() ? name.trim() : fallbackLabel}
     >
       {initials}
     </div>
@@ -151,14 +161,6 @@ function chatNameFromSessionUser(user: {
   return "";
 }
 
-/** Primo messaggio Norya: resta la domanda sul nome (non sostituito dopo l’input). */
-const INTRO_WELCOME_ASK_NAME = `C'è qualcosa che ti ha portato qui…
-
-Prima di iniziare,
-voglio capire come rivolgermi a te.
-
-Come posso chiamarti?`;
-
 const SINGLE_WORD_GREETING_DENY = new Set([
   "hola",
   "hey",
@@ -187,109 +189,21 @@ function looksLikeShortName(text: string): boolean {
   return words.every((w) => /^[\p{L}'’-]+$/u.test(w));
 }
 
-/** Fallback statico se `/api/chat/post-name-ack` non risponde (stessi esempi di riferimento). */
-const POST_NAME_ACK_FALLBACK_VARIANTS = [
-  `{name}…
-
-vale, ya te ubico un poco mejor.
-
-Hay algo que te está dando vueltas, aunque no lo tengas del todo claro todavía.
-No es algo superficial, se nota.
-
-Dime… ¿qué es lo que más te está rondando ahora mismo?`,
-
-  `{name}…
-
-ok, vamos a ir poco a poco.
-
-Hay algo ahí que ya pesa un poco más de lo normal.
-No hace falta que lo expliques perfecto, con que me digas lo principal ya es suficiente.
-
-¿Qué es lo que tienes en la cabeza ahora mismo?`,
-
-  `{name}…
-
-vale, te sigo.
-
-Se siente como si hubiera algo que llevas un rato pensando,
-aunque no lo hayas terminado de ordenar del todo.
-
-Cuéntame qué es lo que más te preocupa ahora mismo.`,
-
-  `{name}…
-
-ok.
-
-Hay algo que claramente no es casual que te traiga aquí ahora.
-No es algo pequeño.
-
-Dime qué es lo primero que te viene a la mente.`,
-
-  `{name}…
-
-vale.
-
-Hay algo que ya está ahí, aunque todavía no lo estés mirando del todo de frente.
-No hace falta correr.
-
-Vamos a entrar en esto poco a poco.`,
-] as const;
-
-function fallbackPostNameAck(firstName: string): string {
-  const v =
-    POST_NAME_ACK_FALLBACK_VARIANTS[
-      Math.floor(Math.random() * POST_NAME_ACK_FALLBACK_VARIANTS.length)
-    ]!;
-  return v.replace(/\{name\}/g, firstName.trim());
-}
-
 /** Solo dopo "Continua" sul nome: evita "Hola eros" da localStorage senza conferma in sessione. */
 const GUEST_NAME_OK_SESSION_KEY = "norya_chat_guest_name_ok";
 
 /** Snapshot messaggi prima di OAuth Google → ripristino dopo redirect sulla stessa scheda. */
 const CHAT_OAUTH_RESTORE_KEY = "norya_chat_oauth_restore_v1";
 
-const SOFT_LOGIN_MESSAGES = [
-  `Esta lectura ya está revelando algo importante…
-Si quieres guardar lo que estás viendo
-y volver a ello cuando quieras,
-puedes acceder ahora ✨`,
-
-  `Lo que estás empezando a ver es solo una parte…
-Para seguir profundizando, necesitas desbloquear tu lectura.`,
-
-  `Vale…
-
-esto ya está empezando a ir más en serio.
-
-Si quieres seguir con esto y no perder lo que estamos viendo,
-puedes acceder ahora ✨`,
-
-  `Ok…
-
-hay algo aquí que merece la pena mirar bien.
-
-Si quieres continuar, necesitas desbloquear tu acceso.`,
-
-  `Estamos entrando en una parte más profunda…
-
-Para seguir avanzando, necesitas acceder.
-Así no se pierde nada de lo que ya está saliendo.`,
-] as const;
-
-function pickSoftLoginMessage(): string {
-  const i = Math.floor(Math.random() * SOFT_LOGIN_MESSAGES.length);
-  return SOFT_LOGIN_MESSAGES[i]!;
-}
-
 export default function ChatPage() {
+  const { locale, setLocale } = useLocale();
   const [userName, setUserName] = useState<string | null>(null);
   const [nameInput, setNameInput] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
     {
       id: "welcome",
       role: "ai",
-      content: INTRO_WELCOME_ASK_NAME,
+      content: tChat(FALLBACK_LOCALE, "introWelcome"),
     },
   ]);
   const [input, setInput] = useState("");
@@ -305,6 +219,9 @@ export default function ChatPage() {
   const lastMessageRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const messagesContentRef = useRef<HTMLDivElement | null>(null);
+  /** Ancora in fondo al thread: scrollIntoView più stabile di scrollHeight dopo reflow testo. */
+  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const resizeScrollRafRef = useRef<number | null>(null);
   const paywallRedirectScheduledRef = useRef(false);
   const firstUserMessageRef = useRef(true);
   const [isReady, setIsReady] = useState(false);
@@ -315,6 +232,13 @@ export default function ChatPage() {
   const [guestWelcomeOk, setGuestWelcomeOk] = useState(false);
   /** Evita di riaprire login soft subito dopo restore post-OAuth (prima che isLogged sia true). */
   const [chatRestoredFromOAuth, setChatRestoredFromOAuth] = useState(false);
+
+  useEffect(() => {
+    setMessages((prev) => {
+      if (prev.length !== 1 || prev[0]?.id !== "welcome") return prev;
+      return [{ ...prev[0], content: tChat(locale, "introWelcome") }];
+    });
+  }, [locale]);
 
   useEffect(() => {
     const saved = localStorage.getItem("user_name");
@@ -409,12 +333,66 @@ export default function ChatPage() {
     return () => subscription.unsubscribe();
   }, []);
 
-  useEffect(() => {
-    lastMessageRef.current?.scrollIntoView({
-      behavior: "smooth",
-      block: "end",
+  const scrollChatToBottom = useCallback(() => {
+    const container = scrollContainerRef.current;
+    const end = scrollEndRef.current;
+    if (end) {
+      end.scrollIntoView({ block: "end", behavior: "auto", inline: "nearest" });
+    }
+    if (container) {
+      container.scrollTop = container.scrollHeight;
+    }
+  }, []);
+
+  /**
+   * ResizeObserver (carte, immagini, reflow testo): debounce a 1 frame per burst.
+   */
+  useLayoutEffect(() => {
+    if (userName === null) return;
+    const container = scrollContainerRef.current;
+    const content = messagesContentRef.current;
+    if (!container || !content) return;
+
+    const ro = new ResizeObserver(() => {
+      if (resizeScrollRafRef.current != null) {
+        cancelAnimationFrame(resizeScrollRafRef.current);
+      }
+      resizeScrollRafRef.current = requestAnimationFrame(() => {
+        resizeScrollRafRef.current = null;
+        scrollChatToBottom();
+      });
     });
-  }, [messages, showSoftLogin]);
+    ro.observe(content);
+
+    return () => {
+      ro.disconnect();
+      if (resizeScrollRafRef.current != null) {
+        cancelAnimationFrame(resizeScrollRafRef.current);
+        resizeScrollRafRef.current = null;
+      }
+    };
+  }, [userName, scrollChatToBottom]);
+
+  /**
+   * Ogni nuovo messaggio / typing / login soft: doppio rAF + microtask per layout testo lungo.
+   */
+  useLayoutEffect(() => {
+    if (userName === null) return;
+    scrollChatToBottom();
+    requestAnimationFrame(() => {
+      scrollChatToBottom();
+      requestAnimationFrame(() => {
+        scrollChatToBottom();
+        queueMicrotask(scrollChatToBottom);
+      });
+    });
+  }, [messages, showSoftLogin, showTyping, userName, scrollChatToBottom]);
+
+  /** Input fuori dall’area osservata: resta un piccolo scroll mentre si scrive. */
+  useEffect(() => {
+    if (userName === null) return;
+    scrollChatToBottom();
+  }, [input, userName, scrollChatToBottom]);
 
   /** Ospite non loggato: dopo l’ultima IA c’è almeno un messaggio utente prima del login soft. */
   useEffect(() => {
@@ -430,8 +408,8 @@ export default function ChatPage() {
 
   const softLoginMessage = useMemo(() => {
     if (!showSoftLogin) return "";
-    return pickSoftLoginMessage();
-  }, [showSoftLogin]);
+    return pickSoftLoginCopy(locale);
+  }, [showSoftLogin, locale]);
 
   const handlePaywallRedirect = useCallback(() => {
     if (paywallRedirectScheduledRef.current) return;
@@ -450,6 +428,15 @@ export default function ChatPage() {
       ...prev,
       { id: newId(), role: "user" as const, content: text },
     ]);
+
+    /** Lingua per l'API: stesso turno del messaggio (evita race con setState React). */
+    const detectedLocale = detectLocaleFromUserText(text);
+    const apiLocale = detectedLocale ?? locale;
+    if (detectedLocale && detectedLocale !== locale) {
+      queueMicrotask(() => {
+        setLocale(detectedLocale);
+      });
+    }
     const isFirstMessageName =
       firstUserMessageRef.current &&
       !chatDisplayName.trim() &&
@@ -467,7 +454,7 @@ export default function ChatPage() {
         {
           id: newId(),
           role: "ai" as const,
-          content: `${text}… gracias por decírmelo.\nHay algo en lo que estás pensando más de lo que parece.`,
+          content: `${text.trim()}${tChat(locale, "firstNameAck")}`,
         },
       ]);
     }
@@ -496,7 +483,7 @@ export default function ChatPage() {
           "Content-Type": "application/json",
           Authorization: token ? `Bearer ${token}` : "",
         },
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify({ message: text, locale: apiLocale }),
       });
 
       console.log("[chat] /api/chat response status", res.status);
@@ -558,12 +545,7 @@ export default function ChatPage() {
           {
             id: newId(),
             role: "ai",
-            content: `Sento che siamo arrivati a un punto importante della tua lettura…
-
-quello che sta emergendo non è ancora completo,
-c’è qualcosa che si sta formando ma non si è ancora mostrato del tutto.
-
-Se vuoi, possiamo andare più in profondità insieme.`,
+            content: tChat(locale, "paywallInline"),
           },
         ]);
 
@@ -594,8 +576,7 @@ Se vuoi, possiamo andare più in profondità insieme.`,
         {
           id: newId(),
           role: "ai",
-          content:
-            "Ahora mismo no puedo completar la lectura. Respira un momento e inténtalo de nuevo.",
+          content: tChat(locale, "errorGeneric"),
         },
       ]);
     } finally {
@@ -631,13 +612,13 @@ Se vuoi, possiamo andare più in profondità insieme.`,
       const res = await fetch("/api/chat/post-name-ack", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ firstName }),
+        body: JSON.stringify({ firstName, locale }),
       });
       const data = (await res.json()) as { reply?: string };
       const reply = typeof data.reply === "string" ? data.reply.trim() : "";
-      ackText = reply || fallbackPostNameAck(firstName);
+      ackText = reply || pickPostNameFallback(locale, firstName);
     } catch {
-      ackText = fallbackPostNameAck(firstName);
+      ackText = pickPostNameFallback(locale, firstName);
     } finally {
       setNameStepBusy(false);
     }
@@ -659,13 +640,13 @@ Se vuoi, possiamo andare più in profondità insieme.`,
         px-6
       "
       >
-        <div className="mx-auto flex w-full max-w-md flex-col">
+        <div className="mx-auto flex min-h-0 w-full max-w-md flex-col">
           <div className="reading-scroll min-h-[calc(100vh-7rem)] space-y-5 overflow-y-auto px-4 py-6 pb-32">
             <div className="mr-8 flex items-start justify-start gap-2.5">
               <AiAvatar />
               <div className="min-w-0 max-w-[90%] rounded-2xl bg-neutral-800 px-4 py-3 text-left text-neutral-100 ring-1 ring-white/10">
                 <p className="mx-auto max-w-[520px] whitespace-pre-line text-[15px] leading-relaxed tracking-[0.01em]">
-                  {INTRO_WELCOME_ASK_NAME}
+                  {tChat(locale, "introWelcome")}
                 </p>
               </div>
             </div>
@@ -682,7 +663,7 @@ Se vuoi, possiamo andare più in profondità insieme.`,
                     if (!nameStepBusy) void handleNameStepSubmit();
                   }
                 }}
-                placeholder="Il tuo nome"
+                placeholder={tChat(locale, "namePlaceholder")}
                 autoComplete="name"
                 disabled={nameStepBusy}
                 className="min-w-0 flex-1 rounded-xl border border-white/15 bg-neutral-900 px-3 py-2.5 text-sm text-white placeholder:text-neutral-500 disabled:opacity-60"
@@ -693,7 +674,9 @@ Se vuoi, possiamo andare più in profondità insieme.`,
                 disabled={!nameInput.trim() || nameStepBusy}
                 className="shrink-0 rounded-xl bg-white px-4 py-2.5 text-sm font-medium text-neutral-950 disabled:opacity-60"
               >
-                {nameStepBusy ? "…" : "Continua"}
+                {nameStepBusy
+                  ? tChat(locale, "nameContinueLoading")
+                  : tChat(locale, "nameContinue")}
               </button>
             </div>
           </div>
@@ -711,7 +694,7 @@ Se vuoi, possiamo andare più in profondità insieme.`,
         px-6
       "
     >
-      <div className="mx-auto flex w-full max-w-md flex-col">
+      <div className="mx-auto flex min-h-0 w-full max-w-md flex-col">
         <div
           ref={scrollContainerRef}
           className="reading-scroll min-h-[calc(100vh-7rem)] space-y-5 overflow-y-auto px-4 py-6 pb-32"
@@ -725,7 +708,7 @@ Se vuoi, possiamo andare più in profondità insieme.`,
                   key={m.id}
                   ref={isLast ? lastMessageRef : undefined}
                 >
-                  {m.role === "ai" || m.role === "assistant" ? (
+                  {m.role === "ai" ? (
                     <ChatAiMessageRow content={m.content} cards={m.cards} />
                   ) : (
                     <div className="ml-8 flex items-start justify-end gap-2.5">
@@ -734,6 +717,7 @@ Se vuoi, possiamo andare più in profondità insieme.`,
                       </div>
                       <UserAvatar
                         imageUrl={userImageUrlFromAuth}
+                        fallbackLabel={tChat(locale, "avatarFallback")}
                         name={
                           isLogged
                             ? chatDisplayName.trim() ||
@@ -775,21 +759,21 @@ Se vuoi, possiamo andare più in profondità insieme.`,
                       }}
                       className="rounded-xl bg-white/10 px-3 py-2.5 text-left text-sm font-medium text-neutral-100 ring-1 ring-white/15 transition hover:bg-white/15"
                     >
-                      Continuar con Google
+                      {tChat(locale, "softLoginGoogle")}
                     </button>
                     <button
                       type="button"
                       onClick={() => console.log("login clicked")}
                       className="rounded-xl bg-white/10 px-3 py-2.5 text-left text-sm font-medium text-neutral-100 ring-1 ring-white/15 transition hover:bg-white/15"
                     >
-                      Continuar con Facebook
+                      {tChat(locale, "softLoginFacebook")}
                     </button>
                     <button
                       type="button"
                       onClick={() => console.log("login clicked")}
                       className="rounded-xl bg-white/10 px-3 py-2.5 text-left text-sm font-medium text-neutral-100 ring-1 ring-white/15 transition hover:bg-white/15"
                     >
-                      Continuar con Email
+                      {tChat(locale, "softLoginEmail")}
                     </button>
                   </div>
                 </div>
@@ -811,6 +795,11 @@ Se vuoi, possiamo andare più in profondità insieme.`,
                 </div>
               </div>
             )}
+            <div
+              ref={scrollEndRef}
+              className="pointer-events-none h-px w-full shrink-0"
+              aria-hidden
+            />
           </div>
         </div>
 
@@ -823,7 +812,7 @@ Se vuoi, possiamo andare più in profondità insieme.`,
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="¿Sobre qué buscas claridad?"
+              placeholder={tChat(locale, "inputPlaceholder")}
               autoComplete="off"
               disabled={busy || !isReady}
               className="min-w-0 flex-1 rounded-xl border border-white/15 bg-neutral-900 px-3 py-2.5 text-sm text-white placeholder:text-neutral-500 disabled:opacity-50"
@@ -833,7 +822,7 @@ Se vuoi, possiamo andare più in profondità insieme.`,
               disabled={busy || !isReady}
               className="shrink-0 rounded-xl bg-white px-4 py-2.5 text-sm font-medium text-neutral-950 disabled:opacity-50"
             >
-              Enviar
+              {tChat(locale, "send")}
             </button>
           </form>
         </div>
