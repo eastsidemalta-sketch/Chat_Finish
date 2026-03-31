@@ -559,6 +559,9 @@ export default function ReadingPage() {
     SupabaseReadingRow[]
   >([]);
   const [showPrevious, setShowPrevious] = useState(false);
+  const [user, setUser] = useState<any>(null);
+  const [showLogin, setShowLogin] = useState(false);
+  const [userMessageCount, setUserMessageCount] = useState(0);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const messagesContentRef = useRef<HTMLDivElement>(null);
   // const pastReadingsSectionRef = useRef<HTMLElement | null>(null);
@@ -592,6 +595,7 @@ export default function ReadingPage() {
   const flushUserSend = useCallback((text: string) => {
     const shouldTriggerUpsell =
       recordUserMessageAndMaybeTriggerBehaviorUpsell();
+    setUserMessageCount((prev) => prev + 1);
     setMessages((prev) => {
       const next = [
         ...prev,
@@ -626,6 +630,31 @@ export default function ReadingPage() {
   useLayoutEffect(() => {
     scrollToBottom();
   }, [messages, scrollToBottom]);
+
+  useEffect(() => {
+    supabase.auth.getUser().then(({ data }) => {
+      setUser(data.user);
+    });
+  }, []);
+
+  useEffect(() => {
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      if (session?.user) {
+        setUser(session.user);
+        setShowLogin(false);
+      }
+    });
+
+    return () => {
+      data.subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (onboardingPhase !== "after_onboarding") {
+      setShowLogin(false);
+    }
+  }, [onboardingPhase]);
 
   useEffect(() => {
     try {
@@ -738,6 +767,10 @@ export default function ReadingPage() {
         setPreviousReadings(
           Array.isArray(data) ? (data as SupabaseReadingRow[]) : [],
         );
+        const { data: readingsAuth } = await supabase.auth.getUser();
+        if (!readingsAuth.user) {
+          setUserName("");
+        }
       } catch (error) {
         console.error("Error loading readings from Supabase:", error);
       }
@@ -817,21 +850,27 @@ export default function ReadingPage() {
           return;
         }
 
-        const storedName = localStorage.getItem(NORYA_USER_NAME_KEY);
-        if (storedName?.trim()) {
-          const name = storedName.trim();
-          setUserName(name);
-          setOnboardingPhase("await_clarity_question");
-          setMessages([
-            {
-              id: newId(),
-              role: "ai",
-              content: pickRandom(RETURN_MESSAGES),
-            },
-          ]);
+        if (user) {
+          const storedName = localStorage.getItem(NORYA_USER_NAME_KEY);
+          if (storedName?.trim()) {
+            const name = storedName.trim();
+            setUserName(name);
+            setOnboardingPhase("await_clarity_question");
+            setMessages([
+              {
+                id: newId(),
+                role: "ai",
+                content: pickRandom(RETURN_MESSAGES),
+              },
+            ]);
+          }
         }
       } catch {
         /* private mode / storage */
+      }
+      const { data: hydrationAuth } = await supabase.auth.getUser();
+      if (!hydrationAuth.user) {
+        setUserName("");
       }
     };
 
@@ -1043,6 +1082,7 @@ export default function ReadingPage() {
         const interpretationTypingMinMs = 2200;
         const interpretationStartedAt = Date.now();
         try {
+          if (showLogin) return;
           const res = await fetch("/api/reading", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -1318,6 +1358,7 @@ export default function ReadingPage() {
         const interpretationTypingMinMs = 2200;
         const interpretationStartedAt = Date.now();
         try {
+          if (showLogin) return;
           const res = await fetch("/api/reading", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -1426,6 +1467,7 @@ export default function ReadingPage() {
     ]);
 
     try {
+      if (showLogin) return;
       const res = await fetch("/api/reading", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1501,6 +1543,8 @@ export default function ReadingPage() {
           },
         ];
       });
+    } finally {
+      setBusy(false);
     }
 
     await delay(1600);
@@ -1531,6 +1575,7 @@ export default function ReadingPage() {
     const typingStartedAt = Date.now();
 
     try {
+      if (showLogin) return;
       const res = await fetch("/api/reading", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1608,6 +1653,25 @@ export default function ReadingPage() {
     const text = input.trim();
     if (!text || busy) return;
 
+    // 🔒 LOGIN GATE (ultra safe)
+    // 4 mensajes de usuario tras el onboarding (nombre/confirm/claridad) → el 5.º intento pide login.
+    const totalUserMessages = messages.filter((m) => m.role === "user").length;
+    const ONBOARDING_USER_MESSAGES = 3;
+    const postOnboardingUserMessages = Math.max(
+      0,
+      totalUserMessages - ONBOARDING_USER_MESSAGES,
+    );
+
+    if (
+      !user &&
+      onboardingPhase === "after_onboarding" &&
+      hasDrawnFirstCard &&
+      postOnboardingUserMessages >= 4
+    ) {
+      setShowLogin(true);
+      return;
+    }
+
     updateNoryaUserStyleFromMessage(text);
 
     if (onboardingPhase === "await_name_confirm") {
@@ -1639,19 +1703,22 @@ export default function ReadingPage() {
       }, pauseBeforeTyping);
 
       setTimeout(() => {
-        setMessages((prev) => {
-          const rest = prev.filter((m) => m.id !== typingId);
-          return [
-            ...rest,
-            {
-              id: newId(),
-              role: "ai",
-              content: pickRandom(RETURN_MESSAGES),
-            },
-          ];
-        });
-        setOnboardingPhase("await_clarity_question");
-        setBusy(false);
+        try {
+          setMessages((prev) => {
+            const rest = prev.filter((m) => m.id !== typingId);
+            return [
+              ...rest,
+              {
+                id: newId(),
+                role: "ai",
+                content: pickRandom(RETURN_MESSAGES),
+              },
+            ];
+          });
+          setOnboardingPhase("await_clarity_question");
+        } finally {
+          setBusy(false);
+        }
       }, pauseBeforeTyping + typingVisible);
       return;
     }
@@ -1682,20 +1749,23 @@ export default function ReadingPage() {
       }, pauseBeforeTyping);
 
       setTimeout(() => {
-        const displayName = text.trim();
-        setMessages((prev) => {
-          const rest = prev.filter((m) => m.id !== typingId);
-          return [
-            ...rest,
-            {
-              id: newId(),
-              role: "ai",
-              content: pickRandom(RETURN_MESSAGES),
-            },
-          ];
-        });
-        setOnboardingPhase("await_clarity_question");
-        setBusy(false);
+        try {
+          const displayName = text.trim();
+          setMessages((prev) => {
+            const rest = prev.filter((m) => m.id !== typingId);
+            return [
+              ...rest,
+              {
+                id: newId(),
+                role: "ai",
+                content: pickRandom(RETURN_MESSAGES),
+              },
+            ];
+          });
+          setOnboardingPhase("await_clarity_question");
+        } finally {
+          setBusy(false);
+        }
       }, pauseBeforeTyping + typingVisible);
       return;
     }
@@ -1704,6 +1774,7 @@ export default function ReadingPage() {
       flushUserSend(text);
       afterOnboardingUserMessageCountRef.current += 1;
       setOnboardingPhase("after_onboarding");
+      setUserMessageCount(0);
       startRitualFlow(text);
       return;
     }
@@ -1922,7 +1993,7 @@ export default function ReadingPage() {
         </div>
 
         <div
-          className="fixed bottom-0 left-0 right-0 z-20 border-t border-white/10 bg-black/80 px-4 pt-3 backdrop-blur pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]"
+          className="fixed bottom-0 left-0 right-0 z-[60] border-t border-white/10 bg-black/80 px-4 pt-3 backdrop-blur pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]"
         >
           <form
             className="mx-auto flex max-w-md gap-2"
@@ -1955,6 +2026,47 @@ export default function ReadingPage() {
           </form>
         </div>
       </div>
+
+      {showLogin && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md">
+          <div className="pointer-events-auto bg-neutral-900 text-white p-6 rounded-2xl max-w-sm w-full text-center">
+            <p className="mb-4 leading-relaxed">
+              Esta lectura ya está revelando algo importante…
+              <br />
+              Si quieres guardar lo que estás viendo
+              <br />
+              y volver a ello cuando quieras,
+              <br />
+              puedes acceder ahora ✨
+            </p>
+
+            <button
+              className="w-full mb-2 py-3 rounded-xl bg-white text-black"
+              onClick={async () =>
+                await supabase.auth.signInWithOAuth({ provider: "google" })
+              }
+            >
+              Continuar con Google
+            </button>
+
+            <button
+              className="w-full mb-2 py-3 rounded-xl bg-blue-600 text-white"
+              onClick={async () =>
+                await supabase.auth.signInWithOAuth({ provider: "facebook" })
+              }
+            >
+              Continuar con Facebook
+            </button>
+
+            <button
+              className="w-full py-3 rounded-xl bg-neutral-700 text-white"
+              onClick={() => alert("Magic email flow here")}
+            >
+              Continuar con Email
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Local saved-reading modal (disabled with local mock history):
       {selectedReading ? (

@@ -5,6 +5,7 @@ export type OpenAIChatMessage = { role: ChatRole; content: string };
 export async function callOpenAIChat(params: {
   systemPrompt: string;
   messages: OpenAIChatMessage[];
+  maxTokens?: number;
 }): Promise<{ ok: true; content: string } | { ok: false; status: number; error: string }> {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) {
@@ -30,7 +31,7 @@ export async function callOpenAIChat(params: {
           content: m.content,
         })),
       ],
-      max_tokens: 1200,
+      max_tokens: params.maxTokens ?? 1200,
       temperature: 0.75,
     }),
   });

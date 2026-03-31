@@ -1,9 +1,15 @@
 "use client";
 
 import Image from "next/image";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
-import { supabase } from "@/lib/supabase/client";
+import { signInWithGoogle, supabase } from "@/lib/supabase/client";
 
 type Role = "ai" | "ai" | "user";
 
@@ -145,13 +151,13 @@ function chatNameFromSessionUser(user: {
   return "";
 }
 
-function getWelcomeContent(name: string): string {
-  const t = name.trim();
-  if (t) {
-    return `Hola ${t}… hay algo en lo que estás pensando más de lo que parece.\nSi quieres, podemos mirarlo juntos.`;
-  }
-  return `Hola… antes de empezar, ¿cómo te gustaría que te llame?\nPodemos mirar lo que estás sintiendo juntos.`;
-}
+/** Primo messaggio Norya: resta la domanda sul nome (non sostituito dopo l’input). */
+const INTRO_WELCOME_ASK_NAME = `C'è qualcosa che ti ha portato qui…
+
+Prima di iniziare,
+voglio capire come rivolgermi a te.
+
+Come posso chiamarti?`;
 
 const SINGLE_WORD_GREETING_DENY = new Set([
   "hola",
@@ -181,19 +187,114 @@ function looksLikeShortName(text: string): boolean {
   return words.every((w) => /^[\p{L}'’-]+$/u.test(w));
 }
 
+/** Fallback statico se `/api/chat/post-name-ack` non risponde (stessi esempi di riferimento). */
+const POST_NAME_ACK_FALLBACK_VARIANTS = [
+  `{name}…
+
+vale, ya te ubico un poco mejor.
+
+Hay algo que te está dando vueltas, aunque no lo tengas del todo claro todavía.
+No es algo superficial, se nota.
+
+Dime… ¿qué es lo que más te está rondando ahora mismo?`,
+
+  `{name}…
+
+ok, vamos a ir poco a poco.
+
+Hay algo ahí que ya pesa un poco más de lo normal.
+No hace falta que lo expliques perfecto, con que me digas lo principal ya es suficiente.
+
+¿Qué es lo que tienes en la cabeza ahora mismo?`,
+
+  `{name}…
+
+vale, te sigo.
+
+Se siente como si hubiera algo que llevas un rato pensando,
+aunque no lo hayas terminado de ordenar del todo.
+
+Cuéntame qué es lo que más te preocupa ahora mismo.`,
+
+  `{name}…
+
+ok.
+
+Hay algo que claramente no es casual que te traiga aquí ahora.
+No es algo pequeño.
+
+Dime qué es lo primero que te viene a la mente.`,
+
+  `{name}…
+
+vale.
+
+Hay algo que ya está ahí, aunque todavía no lo estés mirando del todo de frente.
+No hace falta correr.
+
+Vamos a entrar en esto poco a poco.`,
+] as const;
+
+function fallbackPostNameAck(firstName: string): string {
+  const v =
+    POST_NAME_ACK_FALLBACK_VARIANTS[
+      Math.floor(Math.random() * POST_NAME_ACK_FALLBACK_VARIANTS.length)
+    ]!;
+  return v.replace(/\{name\}/g, firstName.trim());
+}
+
+/** Solo dopo "Continua" sul nome: evita "Hola eros" da localStorage senza conferma in sessione. */
+const GUEST_NAME_OK_SESSION_KEY = "norya_chat_guest_name_ok";
+
+/** Snapshot messaggi prima di OAuth Google → ripristino dopo redirect sulla stessa scheda. */
+const CHAT_OAUTH_RESTORE_KEY = "norya_chat_oauth_restore_v1";
+
+const SOFT_LOGIN_MESSAGES = [
+  `Esta lectura ya está revelando algo importante…
+Si quieres guardar lo que estás viendo
+y volver a ello cuando quieras,
+puedes acceder ahora ✨`,
+
+  `Lo que estás empezando a ver es solo una parte…
+Para seguir profundizando, necesitas desbloquear tu lectura.`,
+
+  `Vale…
+
+esto ya está empezando a ir más en serio.
+
+Si quieres seguir con esto y no perder lo que estamos viendo,
+puedes acceder ahora ✨`,
+
+  `Ok…
+
+hay algo aquí que merece la pena mirar bien.
+
+Si quieres continuar, necesitas desbloquear tu acceso.`,
+
+  `Estamos entrando en una parte más profunda…
+
+Para seguir avanzando, necesitas acceder.
+Así no se pierde nada de lo que ya está saliendo.`,
+] as const;
+
+function pickSoftLoginMessage(): string {
+  const i = Math.floor(Math.random() * SOFT_LOGIN_MESSAGES.length);
+  return SOFT_LOGIN_MESSAGES[i]!;
+}
+
 export default function ChatPage() {
   const [userName, setUserName] = useState<string | null>(null);
-  const [showNameAck, setShowNameAck] = useState(false);
   const [nameInput, setNameInput] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
     {
       id: "welcome",
       role: "ai",
-      content: getWelcomeContent(""),
+      content: INTRO_WELCOME_ASK_NAME,
     },
   ]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [nameStepBusy, setNameStepBusy] = useState(false);
   /** Nome da sessione / primo messaggio (avatar, saluto); separato dal nome salvato in onboarding. */
   const [chatDisplayName, setChatDisplayName] = useState("");
   /** Per iniziali avatar se non c’è ancora un nome “di chat”. */
@@ -210,61 +311,103 @@ export default function ChatPage() {
   const [showPaywall, setShowPaywall] = useState(false);
   const [showSoftLogin, setShowSoftLogin] = useState(false);
   const [isLogged, setIsLogged] = useState(false);
+  /** Ospite: mostra nome nel welcome/avatar solo se confermato in questa sessione (non solo da localStorage). */
+  const [guestWelcomeOk, setGuestWelcomeOk] = useState(false);
+  /** Evita di riaprire login soft subito dopo restore post-OAuth (prima che isLogged sia true). */
+  const [chatRestoredFromOAuth, setChatRestoredFromOAuth] = useState(false);
 
   useEffect(() => {
     const saved = localStorage.getItem("user_name");
     if (saved) setUserName(saved);
+    try {
+      if (sessionStorage.getItem(GUEST_NAME_OK_SESSION_KEY) === "1") {
+        setGuestWelcomeOk(true);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  /** Dopo redirect Google: ripristina i messaggi persi al reload (stessa scheda, sessionStorage). */
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(CHAT_OAUTH_RESTORE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { messages?: unknown };
+      const arr = parsed?.messages;
+      if (!Array.isArray(arr) || arr.length === 0) {
+        sessionStorage.removeItem(CHAT_OAUTH_RESTORE_KEY);
+        return;
+      }
+      const cleaned: ChatMessage[] = arr.filter(
+        (m): m is ChatMessage =>
+          !!m &&
+          typeof m === "object" &&
+          typeof (m as ChatMessage).id === "string" &&
+          typeof (m as ChatMessage).role === "string" &&
+          typeof (m as ChatMessage).content === "string",
+      );
+      if (cleaned.length === 0) {
+        sessionStorage.removeItem(CHAT_OAUTH_RESTORE_KEY);
+        return;
+      }
+      setMessages(cleaned);
+      setShowSoftLogin(false);
+      setChatRestoredFromOAuth(true);
+      sessionStorage.removeItem(CHAT_OAUTH_RESTORE_KEY);
+    } catch {
+      try {
+        sessionStorage.removeItem(CHAT_OAUTH_RESTORE_KEY);
+      } catch {
+        // ignore
+      }
+    }
   }, []);
 
   useEffect(() => {
-    const checkUser = async () => {
-      const { data } = await supabase.auth.getUser();
-      if (data.user) {
-        setIsLogged(true);
-      }
-    };
-
-    void checkUser();
-  }, []);
+    if (isLogged) setChatRestoredFromOAuth(false);
+  }, [isLogged]);
 
   useEffect(() => {
     const t = setTimeout(() => setIsReady(true), 600);
     return () => clearTimeout(t);
   }, []);
 
+  /** Nome da sessione solo se il JWT è valido (getSession da solo può essere obsoleto). */
   useEffect(() => {
-    void supabase.auth.getSession().then(({ data: { session } }) => {
-      const u = session?.user;
-      if (u) {
-        setChatDisplayName(chatNameFromSessionUser(u));
-        setAvatarFallbackName(displayNameFromUser(u));
-      }
+    function applyUserFromAuth(user: Parameters<typeof chatNameFromSessionUser>[0]) {
+      setIsLogged(true);
+      setChatDisplayName(chatNameFromSessionUser(user));
+      setAvatarFallbackName(displayNameFromUser(user));
+    }
+
+    function clearAuthDisplay() {
+      setIsLogged(false);
+      setChatDisplayName("");
+      setAvatarFallbackName("");
+    }
+
+    void supabase.auth.getUser().then(({ data: { user } }) => {
+      if (user) applyUserFromAuth(user);
+      else clearAuthDisplay();
     });
+
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
-      const u = session?.user;
-      if (u) {
-        setChatDisplayName(chatNameFromSessionUser(u));
-        setAvatarFallbackName(displayNameFromUser(u));
-      } else {
-        setChatDisplayName("");
-        setAvatarFallbackName("");
-      }
+      void (async () => {
+        if (!session?.user) {
+          clearAuthDisplay();
+          return;
+        }
+        const { data: { user } } = await supabase.auth.getUser();
+        if (user) applyUserFromAuth(user);
+        else clearAuthDisplay();
+      })();
     });
+
     return () => subscription.unsubscribe();
   }, []);
-
-  useEffect(() => {
-    setMessages((prev) => {
-      if (prev.length === 0 || prev[0]?.id !== "welcome") return prev;
-      const next = getWelcomeContent(
-        (userName ?? "").trim() || chatDisplayName,
-      );
-      if (prev[0].content === next) return prev;
-      return [{ ...prev[0], content: next }, ...prev.slice(1)];
-    });
-  }, [userName, chatDisplayName]);
 
   useEffect(() => {
     lastMessageRef.current?.scrollIntoView({
@@ -273,22 +416,22 @@ export default function ChatPage() {
     });
   }, [messages, showSoftLogin]);
 
+  /** Ospite non loggato: dopo l’ultima IA c’è almeno un messaggio utente prima del login soft. */
   useEffect(() => {
-    const totalCardsDrawn = messages.reduce((acc, m) => {
-      if (
-        (m.role === "ai" || m.role === "assistant") &&
-        m.cards &&
-        m.cards.length > 0
-      ) {
-        return acc + m.cards.length;
-      }
-      return acc;
-    }, 0);
-
-    if (totalCardsDrawn >= 2 && !showSoftLogin && !isLogged) {
+    if (isLogged || showSoftLogin || chatRestoredFromOAuth) return;
+    const last = messages[messages.length - 1];
+    if (
+      messages.length >= 10 &&
+      last?.role === "user"
+    ) {
       setShowSoftLogin(true);
     }
-  }, [messages, showSoftLogin, isLogged]);
+  }, [messages, showSoftLogin, isLogged, chatRestoredFromOAuth]);
+
+  const softLoginMessage = useMemo(() => {
+    if (!showSoftLogin) return "";
+    return pickSoftLoginMessage();
+  }, [showSoftLogin]);
 
   const handlePaywallRedirect = useCallback(() => {
     if (paywallRedirectScheduledRef.current) return;
@@ -297,64 +440,6 @@ export default function ChatPage() {
       window.location.href = "/paywall";
     }, 800 + Math.random() * 400);
   }, []);
-
-  async function startChat() {
-    setBusy(true);
-setMessages([
-  {
-    id: newId(),
-    role: "ai",
-    content:
-      "Non sei qui per caso…\n\nC’è qualcosa che ti sta girando dentro, qualcosa che non si è ancora sistemato.\n\nDimmi… vuoi guardare dentro al passato, al presente… o a ciò che sta per arrivare?",
-  },
-]);
-
-    try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const token = sessionData.session?.access_token;
-      const message: string | null | undefined = undefined;
-      const payloadMessage =
-  message?.trim() ||
-  "C'è qualcosa dentro di me che vuole essere capito…";
-      const res = await fetch("/api/chat", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: token ? `Bearer ${token}` : "",
-        },
-        body: JSON.stringify({ message: payloadMessage }),
-      });
-
-      const data = (await res.json()) as {
-        message?: string;
-        reply?: string;
-        type?: string;
-        error?: string;
-      };
-
-      if (!res.ok) {
-        console.error("startChat API error", data);
-        return;
-      }
-
-      const aiText = data.reply ?? data.message ?? "";
-
-      if (aiText) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: newId(),
-            role: "assistant",
-            content: aiText,
-          },
-        ]);
-      }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setBusy(false);
-    }
-  }
 
   async function sendMessage(message: string, force = false) {
     if (!message.trim()) return;
@@ -529,15 +614,39 @@ Se vuoi, possiamo andare più in profondità insieme.`,
     await sendMessage(input);
   }
 
-  function handleNameStepSubmit() {
+  async function handleNameStepSubmit() {
     const v = nameInput.trim();
-    if (!v) return;
+    if (!v || nameStepBusy) return;
     localStorage.setItem("user_name", v);
+    try {
+      sessionStorage.setItem(GUEST_NAME_OK_SESSION_KEY, "1");
+    } catch {
+      // ignore
+    }
+    setGuestWelcomeOk(true);
+    const firstName = v.split(/\s+/)[0] ?? v;
+    setNameStepBusy(true);
+    let ackText: string;
+    try {
+      const res = await fetch("/api/chat/post-name-ack", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ firstName }),
+      });
+      const data = (await res.json()) as { reply?: string };
+      const reply = typeof data.reply === "string" ? data.reply.trim() : "";
+      ackText = reply || fallbackPostNameAck(firstName);
+    } catch {
+      ackText = fallbackPostNameAck(firstName);
+    } finally {
+      setNameStepBusy(false);
+    }
+    setMessages((prev) => [
+      ...prev,
+      { id: newId(), role: "user", content: v },
+      { id: newId(), role: "ai", content: ackText },
+    ]);
     setUserName(v);
-    setShowNameAck(true);
-    setTimeout(() => {
-      void startChat();
-    }, 400);
   }
 
   if (userName === null) {
@@ -556,12 +665,7 @@ Se vuoi, possiamo andare più in profondità insieme.`,
               <AiAvatar />
               <div className="min-w-0 max-w-[90%] rounded-2xl bg-neutral-800 px-4 py-3 text-left text-neutral-100 ring-1 ring-white/10">
                 <p className="mx-auto max-w-[520px] whitespace-pre-line text-[15px] leading-relaxed tracking-[0.01em]">
-                  {`C'è qualcosa che ti ha portato qui…
-
-Prima di iniziare,
-voglio capire come rivolgermi a te.
-
-Come posso chiamarti?`}
+                  {INTRO_WELCOME_ASK_NAME}
                 </p>
               </div>
             </div>
@@ -575,62 +679,21 @@ Come posso chiamarti?`}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    handleNameStepSubmit();
+                    if (!nameStepBusy) void handleNameStepSubmit();
                   }
                 }}
                 placeholder="Il tuo nome"
                 autoComplete="name"
-                className="min-w-0 flex-1 rounded-xl border border-white/15 bg-neutral-900 px-3 py-2.5 text-sm text-white placeholder:text-neutral-500"
+                disabled={nameStepBusy}
+                className="min-w-0 flex-1 rounded-xl border border-white/15 bg-neutral-900 px-3 py-2.5 text-sm text-white placeholder:text-neutral-500 disabled:opacity-60"
               />
               <button
                 type="button"
-                onClick={handleNameStepSubmit}
-                className="shrink-0 rounded-xl bg-white px-4 py-2.5 text-sm font-medium text-neutral-950"
+                onClick={() => void handleNameStepSubmit()}
+                disabled={!nameInput.trim() || nameStepBusy}
+                className="shrink-0 rounded-xl bg-white px-4 py-2.5 text-sm font-medium text-neutral-950 disabled:opacity-60"
               >
-                Continua
-              </button>
-            </div>
-          </div>
-        </div>
-      </main>
-    );
-  }
-
-  if (showNameAck && userName) {
-    return (
-      <main
-        className="
-        bg-[#F7F7F8]
-        min-h-screen
-        flex flex-col items-center justify-center
-        px-6
-      "
-      >
-        <div className="mx-auto flex w-full max-w-md flex-col">
-          <div className="reading-scroll min-h-[calc(100vh-7rem)] space-y-5 overflow-y-auto px-4 py-6 pb-32">
-            <div className="mr-8 flex items-start justify-start gap-2.5">
-              <AiAvatar />
-              <div className="min-w-0 max-w-[90%] rounded-2xl bg-neutral-800 px-4 py-3 text-left text-neutral-100 ring-1 ring-white/10">
-                <p className="mx-auto max-w-[520px] whitespace-pre-line text-[15px] leading-relaxed tracking-[0.01em]">
-                  {`${userName}…
-
-perfecto, ahora puedo dirigirme a ti de verdad.
-
-Vamos a ver qué aparece para ti hoy ✨`}
-                </p>
-              </div>
-            </div>
-          </div>
-          <div className="fixed bottom-0 left-0 right-0 z-20 border-t border-white/10 bg-black/80 px-4 pt-3 backdrop-blur pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
-            <div className="mx-auto flex max-w-md justify-end">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowNameAck(false);
-                }}
-                className="shrink-0 rounded-xl bg-white px-4 py-2.5 text-sm font-medium text-neutral-950"
-              >
-                Inizia
+                {nameStepBusy ? "…" : "Continua"}
               </button>
             </div>
           </div>
@@ -672,10 +735,13 @@ Vamos a ver qué aparece para ti hoy ✨`}
                       <UserAvatar
                         imageUrl={userImageUrlFromAuth}
                         name={
-                          userName?.trim() ||
-                          chatDisplayName.trim() ||
-                          avatarFallbackName.trim() ||
-                          null
+                          isLogged
+                            ? chatDisplayName.trim() ||
+                              avatarFallbackName.trim() ||
+                              null
+                            : guestWelcomeOk
+                              ? userName?.trim() || null
+                              : null
                         }
                       />
                     </div>
@@ -691,16 +757,22 @@ Vamos a ver qué aparece para ti hoy ✨`}
                 <AiAvatar />
                 <div className="min-w-0 max-w-[90%] rounded-2xl bg-neutral-800 px-4 py-3 text-left text-neutral-100 ring-1 ring-white/10">
                   <p className="mx-auto max-w-[520px] whitespace-pre-line text-[15px] leading-relaxed tracking-[0.01em]">
-                    {`Esta lectura ya está revelando algo importante…
-
-Si quieres guardar lo que estás viendo
-y volver a ello cuando quieras,
-puedes acceder ahora ✨`}
+                    {softLoginMessage}
                   </p>
                   <div className="mt-4 flex flex-col gap-2">
                     <button
                       type="button"
-                      onClick={() => console.log("login clicked")}
+                      onClick={() => {
+                        try {
+                          sessionStorage.setItem(
+                            CHAT_OAUTH_RESTORE_KEY,
+                            JSON.stringify({ messages }),
+                          );
+                        } catch {
+                          // ignore
+                        }
+                        void signInWithGoogle();
+                      }}
                       className="rounded-xl bg-white/10 px-3 py-2.5 text-left text-sm font-medium text-neutral-100 ring-1 ring-white/15 transition hover:bg-white/15"
                     >
                       Continuar con Google
