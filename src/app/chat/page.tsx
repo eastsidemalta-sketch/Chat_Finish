@@ -283,6 +283,45 @@ const GUEST_NAME_OK_SESSION_KEY = "norya_chat_guest_name_ok";
 /** Snapshot messaggi prima di OAuth Google → ripristino dopo redirect sulla stessa scheda. */
 const CHAT_OAUTH_RESTORE_KEY = "norya_chat_oauth_restore_v1";
 
+/** Snapshot messaggi prima del redirect al paywall → ripristino con «Indietro» da /paywall. */
+const CHAT_PAYWALL_RESTORE_KEY = "norya_chat_paywall_restore_v1";
+
+/** Redirect a /paywall: non subito così l’utente legge il messaggio ponte (`paywallInline`). */
+const PAYWALL_REDIRECT_MIN_MS = 4250;
+const PAYWALL_REDIRECT_WORD_MS = 320;
+const PAYWALL_REDIRECT_MAX_MS = 18000;
+
+function computePaywallRedirectDelayMs(bridgeText: string): number {
+  const words = bridgeText.trim().split(/\s+/).filter(Boolean).length;
+  const withReading = PAYWALL_REDIRECT_MIN_MS + words * PAYWALL_REDIRECT_WORD_MS;
+  return Math.min(
+    PAYWALL_REDIRECT_MAX_MS,
+    Math.max(PAYWALL_REDIRECT_MIN_MS, withReading),
+  );
+}
+
+/** Una sola richiesta “cambiare lingua?” per sessione scheda (evita ripetizioni su frasi ambigue). */
+const CHAT_LANGUAGE_PROMPT_ONCE_KEY = "norya_chat_language_prompt_shown_v1";
+
+/** Scelta lingua in chat: 3 righe × 2 colonne; etichette in italiano. */
+const LANGUAGE_CHOICE_ORDER: AppLocale[] = [
+  "it",
+  "es",
+  "en",
+  "pt",
+  "fr",
+  "de",
+];
+
+const LANGUAGE_CHOICE_LABELS: Record<AppLocale, string> = {
+  it: "Italiano",
+  es: "Spagnolo",
+  en: "Inglese",
+  pt: "Portoghese",
+  fr: "Francese",
+  de: "Tedesco",
+};
+
 export default function ChatPage() {
   const { locale, localeReady, setLocale } = useLocale();
   const [userName, setUserName] = useState<string | null>(null);
@@ -294,6 +333,9 @@ export default function ChatPage() {
       content: tChat(FALLBACK_LOCALE, "introWelcome"),
     },
   ]);
+  /** Ultimo thread renderizzato (evita closure stale in `applyChatLocale` con messaggio in coda). */
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [nameStepBusy, setNameStepBusy] = useState(false);
@@ -316,8 +358,20 @@ export default function ChatPage() {
    */
   const [chromeLocale, setChromeLocale] = useState<AppLocale | null>(null);
   const [suggestedLocale, setSuggestedLocale] = useState<AppLocale | null>(null);
+  /**
+   * True se l’utente ha chiuso il dialog lingua prima che arrivasse la risposta /api/chat
+   * (nessun payload nel ref): al completamento fetch va fatto append diretto.
+   */
+  const languageChoiceDismissedEarlyRef = useRef(false);
+  /** Traduzione messaggi dopo scelta lingua nel popup. */
+  const [translatingChat, setTranslatingChat] = useState(false);
   const uiLocale = chromeLocale ?? locale;
   const chatSyncRef = useRef<ChatSyncPayload | null>(null);
+  /** Risposta /api/chat pronta ma non mostrata finché non si sceglie lingua (pendingLanguageChoice). */
+  const pendingAssistantAfterLanguageChoiceRef = useRef<{
+    reply: string;
+    cards?: TarotCardInMessage[];
+  } | null>(null);
   const lastMessageRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const messagesContentRef = useRef<HTMLDivElement | null>(null);
@@ -327,7 +381,6 @@ export default function ChatPage() {
   const paywallRedirectScheduledRef = useRef(false);
   const firstUserMessageRef = useRef(true);
   const [isReady, setIsReady] = useState(false);
-  const [showPaywall, setShowPaywall] = useState(false);
   const [showSoftLogin, setShowSoftLogin] = useState(false);
   const [isLogged, setIsLogged] = useState(false);
   /** Ospite: mostra nome nel welcome/avatar solo se confermato in questa sessione (non solo da localStorage). */
@@ -423,36 +476,52 @@ export default function ChatPage() {
     captureAcquisitionFromSearch();
   }, []);
 
-  /** Dopo redirect Google: ripristina i messaggi persi al reload (stessa scheda, sessionStorage). */
+  /** Dopo redirect Google o ritorno da /paywall: ripristina i messaggi (sessionStorage). OAuth ha priorità. */
   useEffect(() => {
+    function parseStoredMessages(raw: string): ChatMessage[] | null {
+      try {
+        const parsed = JSON.parse(raw) as { messages?: unknown };
+        const arr = parsed?.messages;
+        if (!Array.isArray(arr) || arr.length === 0) return null;
+        const cleaned: ChatMessage[] = arr.filter(
+          (m): m is ChatMessage =>
+            !!m &&
+            typeof m === "object" &&
+            typeof (m as ChatMessage).id === "string" &&
+            typeof (m as ChatMessage).role === "string" &&
+            typeof (m as ChatMessage).content === "string",
+        );
+        return cleaned.length > 0 ? cleaned : null;
+      } catch {
+        return null;
+      }
+    }
     try {
-      const raw = sessionStorage.getItem(CHAT_OAUTH_RESTORE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as { messages?: unknown };
-      const arr = parsed?.messages;
-      if (!Array.isArray(arr) || arr.length === 0) {
+      const oauthRaw = sessionStorage.getItem(CHAT_OAUTH_RESTORE_KEY);
+      if (oauthRaw) {
+        const cleaned = parseStoredMessages(oauthRaw);
+        if (!cleaned) {
+          sessionStorage.removeItem(CHAT_OAUTH_RESTORE_KEY);
+          return;
+        }
+        setMessages(cleaned);
+        setShowSoftLogin(false);
+        setChatRestoredFromOAuth(true);
         sessionStorage.removeItem(CHAT_OAUTH_RESTORE_KEY);
         return;
       }
-      const cleaned: ChatMessage[] = arr.filter(
-        (m): m is ChatMessage =>
-          !!m &&
-          typeof m === "object" &&
-          typeof (m as ChatMessage).id === "string" &&
-          typeof (m as ChatMessage).role === "string" &&
-          typeof (m as ChatMessage).content === "string",
-      );
-      if (cleaned.length === 0) {
-        sessionStorage.removeItem(CHAT_OAUTH_RESTORE_KEY);
-        return;
-      }
+      const paywallRaw = sessionStorage.getItem(CHAT_PAYWALL_RESTORE_KEY);
+      if (!paywallRaw) return;
+      const cleaned = parseStoredMessages(paywallRaw);
+      sessionStorage.removeItem(CHAT_PAYWALL_RESTORE_KEY);
+      if (!cleaned) return;
       setMessages(cleaned);
+      /** Chi arriva al paywall è già autenticato: evita flash del blocco login soft prima che `getUser` risolva. */
       setShowSoftLogin(false);
-      setChatRestoredFromOAuth(true);
-      sessionStorage.removeItem(CHAT_OAUTH_RESTORE_KEY);
     } catch {
       try {
         sessionStorage.removeItem(CHAT_OAUTH_RESTORE_KEY);
+        sessionStorage.removeItem(CHAT_PAYWALL_RESTORE_KEY);
       } catch {
         // ignore
       }
@@ -462,6 +531,21 @@ export default function ChatPage() {
   useEffect(() => {
     if (isLogged) setChatRestoredFromOAuth(false);
   }, [isLogged]);
+
+  /** Login soft solo per ospiti: se la sessione è valida non mostrarlo mai (fix ritorno paywall / race getUser). */
+  useEffect(() => {
+    if (isLogged) setShowSoftLogin(false);
+  }, [isLogged]);
+
+  /** Blocca scroll durante popup lingua o traduzione thread. */
+  useEffect(() => {
+    if (!suggestedLocale && !translatingChat) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [suggestedLocale, translatingChat]);
 
   useEffect(() => {
     const t = setTimeout(() => setIsReady(true), 600);
@@ -493,22 +577,23 @@ export default function ChatPage() {
       if (event === "SIGNED_OUT") {
         try {
           sessionStorage.removeItem(CHAT_DRAW_SESSION_STORAGE_KEY);
+          sessionStorage.removeItem(CHAT_LANGUAGE_PROMPT_ONCE_KEY);
         } catch {
           /* ignore */
         }
         chatSyncRef.current = null;
       }
       if (event === "SIGNED_IN" && session) {
+        /** Nuovo id a ogni login: allinea il DB (`chat_draw_session_id`) così il primo messaggio post-login forza sempre un tiro. */
         try {
-          if (!sessionStorage.getItem(CHAT_DRAW_SESSION_STORAGE_KEY)) {
-            sessionStorage.setItem(
-              CHAT_DRAW_SESSION_STORAGE_KEY,
-              crypto.randomUUID(),
-            );
-          }
+          sessionStorage.setItem(
+            CHAT_DRAW_SESSION_STORAGE_KEY,
+            crypto.randomUUID(),
+          );
         } catch {
           /* ignore */
         }
+        chatSyncRef.current = null;
       }
       void (async () => {
         if (!session?.user) {
@@ -523,6 +608,33 @@ export default function ChatPage() {
 
     return () => subscription.unsubscribe();
   }, []);
+
+  /** Allinea subito `chatSyncRef` al DB quando la sessione è pronta (meno attesa al primo invio). */
+  useEffect(() => {
+    if (!isLogged) return;
+    let cancelled = false;
+    void (async () => {
+      const session = (await supabase.auth.getSession()).data.session;
+      const token = normalizeClientAccessToken(session?.access_token);
+      if (!token || cancelled) return;
+      if (chatSyncRef.current != null) return;
+      try {
+        const res = await fetch("/api/chat/sync", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { chatSync?: ChatSyncPayload };
+        if (data.chatSync && !cancelled) {
+          chatSyncRef.current = data.chatSync;
+        }
+      } catch {
+        /* ignore */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isLogged]);
 
   const scrollChatToBottom = useCallback(() => {
     const container = scrollContainerRef.current;
@@ -616,24 +728,108 @@ export default function ChatPage() {
     return first.length <= 48 ? first : first.slice(0, 48);
   }, [userName]);
 
-  const handlePaywallRedirect = useCallback(() => {
+  const handlePaywallRedirect = useCallback((bridgeText?: string) => {
     if (paywallRedirectScheduledRef.current) return;
     paywallRedirectScheduledRef.current = true;
+    const delayMs = computePaywallRedirectDelayMs(bridgeText ?? "");
     setTimeout(() => {
       window.location.href = "/paywall";
-    }, 800 + Math.random() * 400);
+    }, delayMs);
   }, []);
 
-  function confirmLanguageSwitch() {
-    if (suggestedLocale) {
-      setLocale(suggestedLocale);
-      setChromeLocale(null);
-      setSuggestedLocale(null);
+  function applyChatLocale(next: AppLocale) {
+    const prevLocale = locale;
+    setLocale(next);
+    setChromeLocale(null);
+    setSuggestedLocale(null);
+
+    const pending = pendingAssistantAfterLanguageChoiceRef.current;
+    pendingAssistantAfterLanguageChoiceRef.current = null;
+    if (!pending) {
+      languageChoiceDismissedEarlyRef.current = true;
     }
+
+    const pendingMsg: ChatMessage | null = pending
+      ? {
+          id: newId(),
+          role: "ai",
+          content: pending.reply,
+          ...(pending.cards && pending.cards.length > 0
+            ? { cards: pending.cards }
+            : {}),
+        }
+      : null;
+
+    if (pendingMsg) {
+      setMessages((prev) => [...prev, pendingMsg]);
+    }
+
+    if (prevLocale === next) {
+      return;
+    }
+
+    const baseForItems = pendingMsg
+      ? [...messagesRef.current, pendingMsg]
+      : messagesRef.current;
+    const items = baseForItems
+      .filter((m) => m.content.trim())
+      .map((m) => ({ id: m.id, content: m.content }));
+    if (items.length === 0) return;
+    setTranslatingChat(true);
+    void (async () => {
+      try {
+        const res = await fetch("/api/chat/translate-messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            items,
+            targetLocale: next,
+            sourceLocale: prevLocale,
+          }),
+        });
+        if (!res.ok) {
+          console.error("[chat] translate-messages", res.status);
+          return;
+        }
+        const data = (await res.json()) as {
+          translations?: { id: string; content: string }[];
+        };
+        const list = data.translations ?? [];
+        const map = new Map(list.map((t) => [t.id, t.content]));
+        setMessages((prev) =>
+          prev.map((m) => {
+            const t = map.get(m.id);
+            return t ? { ...m, content: t } : m;
+          }),
+        );
+      } catch (e) {
+        console.error("[chat] translate-messages", e);
+      } finally {
+        setTranslatingChat(false);
+      }
+    })();
   }
 
   function rejectLanguageSwitch() {
+    const pending = pendingAssistantAfterLanguageChoiceRef.current;
+    pendingAssistantAfterLanguageChoiceRef.current = null;
     setSuggestedLocale(null);
+    if (!pending) {
+      languageChoiceDismissedEarlyRef.current = true;
+    }
+    if (pending) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: newId(),
+          role: "ai",
+          content: pending.reply,
+          ...(pending.cards && pending.cards.length > 0
+            ? { cards: pending.cards }
+            : {}),
+        },
+      ]);
+    }
   }
 
   async function sendMessage(message: string, force = false) {
@@ -641,6 +837,9 @@ export default function ChatPage() {
     if (!isReady) return;
     const text = message.trim();
     if (!text || (busy && !force)) return;
+    /** Non accetta nuovi messaggi finché non si sceglie lingua o finisce la traduzione. */
+    if (suggestedLocale != null || translatingChat) return;
+    languageChoiceDismissedEarlyRef.current = false;
     setMessages((prev) => [
       ...prev,
       { id: newId(), role: "user" as const, content: text },
@@ -648,12 +847,34 @@ export default function ChatPage() {
 
     /** Lingua per l'API: stesso turno del messaggio (evita race con setState React). */
     const detectedLocale = detectLocaleFromUserText(text);
-    const apiLocale = detectedLocale ?? locale;
-    /** Barra + login soft: lingua UI (`locale`), non la lingua rilevata nel messaggio. */
-    setChromeLocale(locale);
-    if (detectedLocale && detectedLocale !== locale) {
+    let languagePromptAlreadyShownThisSession = false;
+    try {
+      languagePromptAlreadyShownThisSession =
+        sessionStorage.getItem(CHAT_LANGUAGE_PROMPT_ONCE_KEY) === "1";
+    } catch {
+      /* ignore */
+    }
+    const pendingLanguageChoice =
+      detectedLocale != null &&
+      detectedLocale !== locale &&
+      !languagePromptAlreadyShownThisSession;
+    if (pendingLanguageChoice) {
+      try {
+        sessionStorage.setItem(CHAT_LANGUAGE_PROMPT_ONCE_KEY, "1");
+      } catch {
+        /* ignore */
+      }
       setSuggestedLocale(detectedLocale);
     }
+    /**
+     * La lingua della risposta API segue sempre la lingua UI (`locale`).
+     * La detection serve solo al popup “vuoi cambiare lingua?”; usarla qui come `apiLocale`
+     * faceva rispondere in PT/ES su falsi positivi (es. «mi sento depressa» → portoghese)
+     * anche dopo aver confermato l’italiano.
+     */
+    const apiLocale = locale;
+    /** Barra + login soft: lingua UI (`locale`), non la lingua rilevata nel messaggio. */
+    setChromeLocale(locale);
     const isFirstMessageName =
       firstUserMessageRef.current &&
       !chatDisplayName.trim() &&
@@ -696,6 +917,28 @@ export default function ChatPage() {
       token = normalizeClientAccessToken(sessionData.session?.access_token);
       const hadAuth = Boolean(token);
 
+      /**
+       * Dopo login / reload `chatSyncRef` è vuoto fino al primo POST: il client assumeva
+       * cardsShown=0 e mostrava “tiro carta” mentre il DB aveva già `cards_shown` > 0.
+       */
+      if (token && chatSyncRef.current == null) {
+        try {
+          const syncRes = await fetch("/api/chat/sync", {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (syncRes.ok) {
+            const syncData = (await syncRes.json()) as {
+              chatSync?: ChatSyncPayload;
+            };
+            if (syncData.chatSync) {
+              chatSyncRef.current = syncData.chatSync;
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+
       const sync = chatSyncRef.current;
       const topic = detectTopic(text);
       const timeframe = detectTimeframe(text);
@@ -708,12 +951,18 @@ export default function ChatPage() {
               typeof m.content === "string" &&
               m.content.trim().length > 0,
           )?.content ?? null;
+      const drawSessionId = getChatDrawSessionIdForApi();
+      const forceFirstMessageInNewSession =
+        Boolean(token && drawSessionId) &&
+        (sync?.chatDrawSessionIdFromDb == null ||
+          sync.chatDrawSessionIdFromDb !== drawSessionId);
       const willDrawCard =
         !!token &&
         computeWillDrawCard({
           isGuest: !token,
           userMessage: text,
-          topic,
+          topicRegex: topic,
+          topicForSession: topic,
           timeframe,
           prevCount: sync?.cardsShown ?? 0,
           plan: sync?.plan ?? "free",
@@ -724,6 +973,8 @@ export default function ChatPage() {
           assistantCountBefore: sync?.assistantCount ?? 0,
           historyLen: sync?.historyLen ?? 0,
           lastAssistantContent,
+          forceFirstMessageInNewSession,
+          userMessagesSinceLastCard: sync?.userMessagesSinceLastCard ?? 0,
         });
       setTypingWithCardProse(willDrawCard);
       setShowTyping(true);
@@ -741,7 +992,7 @@ export default function ChatPage() {
           ...(clientFirstNameForApi
             ? { userFirstName: clientFirstNameForApi }
             : {}),
-          ...(token ? { chatSessionId: getChatDrawSessionIdForApi() } : {}),
+          ...(token && drawSessionId ? { chatSessionId: drawSessionId } : {}),
         }),
       });
 
@@ -800,18 +1051,31 @@ export default function ChatPage() {
 
       if (data.type === "PAYWALL") {
         console.log("PAYWALL TRIGGERED");
+        languageChoiceDismissedEarlyRef.current = false;
 
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: newId(),
-            role: "ai",
-            content: tChat(apiLocale, "paywallInline"),
-          },
-        ]);
+        const paywallBridgeText = tChat(apiLocale, "paywallInline");
 
-        setShowPaywall(true);
-        handlePaywallRedirect();
+        setMessages((prev) => {
+          const next: ChatMessage[] = [
+            ...prev,
+            {
+              id: newId(),
+              role: "ai",
+              content: paywallBridgeText,
+            },
+          ];
+          try {
+            sessionStorage.setItem(
+              CHAT_PAYWALL_RESTORE_KEY,
+              JSON.stringify({ messages: next }),
+            );
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+
+        handlePaywallRedirect(paywallBridgeText);
         return;
       }
 
@@ -823,19 +1087,47 @@ export default function ChatPage() {
         chatSyncRef.current = data.chatSync;
       }
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: newId(),
-          role: "ai",
-          content: data.reply!.trim(),
+      if (pendingLanguageChoice) {
+        const pendingPayload = {
+          reply: data.reply!.trim(),
           ...(hadAuth && data.cards && data.cards.length > 0
             ? { cards: data.cards }
             : {}),
-        },
-      ]);
+        };
+        if (languageChoiceDismissedEarlyRef.current) {
+          languageChoiceDismissedEarlyRef.current = false;
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: newId(),
+              role: "ai",
+              content: pendingPayload.reply,
+              ...(pendingPayload.cards && pendingPayload.cards.length > 0
+                ? { cards: pendingPayload.cards }
+                : {}),
+            },
+          ]);
+        } else {
+          pendingAssistantAfterLanguageChoiceRef.current = pendingPayload;
+        }
+      } else {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: newId(),
+            role: "ai",
+            content: data.reply!.trim(),
+            ...(hadAuth && data.cards && data.cards.length > 0
+              ? { cards: data.cards }
+              : {}),
+          },
+        ]);
+      }
     } catch (e) {
       console.error("[chat] /api/chat request error", e);
+      languageChoiceDismissedEarlyRef.current = false;
+      pendingAssistantAfterLanguageChoiceRef.current = null;
+      setSuggestedLocale(null);
       setMessages((prev) => [
         ...prev,
         {
@@ -857,6 +1149,7 @@ export default function ChatPage() {
   async function handleSend(e: React.FormEvent) {
     e.preventDefault();
     if (!input.trim()) return;
+    if (suggestedLocale != null || translatingChat) return;
 
     await sendMessage(input);
   }
@@ -978,6 +1271,65 @@ export default function ChatPage() {
         px-6
       "
     >
+      {translatingChat ? (
+        <div
+          className="fixed inset-0 z-[35] flex items-center justify-center bg-black/45 px-4 backdrop-blur-sm"
+          role="status"
+          aria-live="polite"
+          aria-busy="true"
+        >
+          <p className="rounded-xl bg-neutral-900/95 px-5 py-3 text-sm text-neutral-100 ring-1 ring-white/15">
+            Traduzione in corso…
+          </p>
+        </div>
+      ) : null}
+      {suggestedLocale ? (
+        <>
+          <div
+            className="fixed inset-0 z-[25] bg-black/50 backdrop-blur-[2px]"
+            aria-hidden
+          />
+          <div
+            className="fixed inset-x-0 top-[min(5rem,12vh)] z-30 flex justify-center px-4 pb-2 pointer-events-none sm:top-[min(6rem,14vh)]"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="language-suggest-title"
+          >
+          <div className="pointer-events-auto w-full max-w-md rounded-2xl border border-white/15 bg-neutral-900/95 px-4 py-4 text-center shadow-lg shadow-black/40 ring-1 ring-white/10 backdrop-blur-sm">
+            <p
+              id="language-suggest-title"
+              className="mb-3 text-sm leading-snug text-neutral-100"
+            >
+              Sembra che tu stia scrivendo in un&apos;altra lingua. Vuoi
+              cambiare lingua?
+            </p>
+            <div className="mx-auto grid max-w-sm grid-cols-2 gap-2">
+              {LANGUAGE_CHOICE_ORDER.map((loc) => (
+                <button
+                  key={loc}
+                  type="button"
+                  onClick={() => applyChatLocale(loc)}
+                  className={`rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                    suggestedLocale === loc
+                      ? "bg-white text-neutral-950 ring-2 ring-white/80"
+                      : "bg-white/10 text-neutral-100 ring-1 ring-white/15 hover:bg-white/15"
+                  }`}
+                >
+                  {LANGUAGE_CHOICE_LABELS[loc]}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={rejectLanguageSwitch}
+              className="mt-3 text-xs text-neutral-400 underline-offset-2 hover:text-neutral-300 hover:underline"
+            >
+              Annulla
+            </button>
+          </div>
+        </div>
+        </>
+      ) : null}
       <div className="mx-auto flex min-h-0 w-full max-w-md flex-col">
         <div
           ref={scrollContainerRef}
@@ -1124,30 +1476,6 @@ export default function ChatPage() {
         </div>
 
         <div className="fixed bottom-0 left-0 right-0 z-20 border-t border-white/10 bg-black/80 px-4 pt-3 backdrop-blur pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
-          {suggestedLocale ? (
-            <div className="mx-auto mb-3 max-w-md rounded-xl border border-white/15 bg-neutral-900/90 px-3 py-2.5 text-sm text-neutral-100">
-              <p className="mb-2 leading-snug">
-                Sembra che tu stia scrivendo in un&apos;altra lingua. Vuoi
-                cambiare lingua?
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={confirmLanguageSwitch}
-                  className="rounded-lg bg-white px-3 py-1.5 text-xs font-medium text-neutral-950"
-                >
-                  Sì
-                </button>
-                <button
-                  type="button"
-                  onClick={rejectLanguageSwitch}
-                  className="rounded-lg bg-white/10 px-3 py-1.5 text-xs font-medium text-neutral-100 ring-1 ring-white/15"
-                >
-                  Annulla
-                </button>
-              </div>
-            </div>
-          ) : null}
           <form
             className="mx-auto flex max-w-md gap-2"
             onSubmit={(e) => void handleSend(e)}
@@ -1158,12 +1486,16 @@ export default function ChatPage() {
               onChange={(e) => setInput(e.target.value)}
               placeholder={tChat(uiLocale, "inputPlaceholder")}
               autoComplete="off"
-              disabled={busy || !isReady}
+              disabled={
+                busy || !isReady || suggestedLocale != null || translatingChat
+              }
               className="min-w-0 flex-1 rounded-xl border border-white/15 bg-neutral-900 px-3 py-2.5 text-sm text-white placeholder:text-neutral-500 disabled:opacity-50"
             />
             <button
               type="submit"
-              disabled={busy || !isReady}
+              disabled={
+                busy || !isReady || suggestedLocale != null || translatingChat
+              }
               className="shrink-0 rounded-xl bg-white px-4 py-2.5 text-sm font-medium text-neutral-950 disabled:opacity-50"
             >
               {tChat(uiLocale, "send")}

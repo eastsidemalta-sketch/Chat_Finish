@@ -56,11 +56,14 @@ type UserRow = {
   /** YYYY-MM-DD UTC — primo giorno funnel */
   funnel_anchor_date: string | null;
   funnel_d1_card_count: number | null;
+  /** Messaggi utente dopo l’ultimo tiro con carta (soglia → tiro forzato). */
+  chat_messages_since_last_card?: number | null;
 };
 
 const USER_ROW_SELECT_BASE =
   "id, plan, cards_shown, last_topic, last_timeframe, last_card_name, source_id, country_id, variant_type, funnel_anchor_date, funnel_d1_card_count";
-const USER_ROW_SELECT_FULL = `${USER_ROW_SELECT_BASE}, chat_draw_session_id`;
+const USER_ROW_SELECT_WITH_SESSION = `${USER_ROW_SELECT_BASE}, chat_draw_session_id`;
+const USER_ROW_SELECT_WITH_SESSION_AND_STREAK = `${USER_ROW_SELECT_WITH_SESSION}, chat_messages_since_last_card`;
 
 function isMissingColumnError(
   err: PostgrestError | null,
@@ -86,18 +89,83 @@ async function fetchUserRowForChat(
   data: UserRow | null;
   error: PostgrestError | null;
   hasChatDrawSessionColumn: boolean;
+  hasChatMessagesSinceLastCardColumn: boolean;
 }> {
   const full = await supabase
     .from("users")
-    .select(USER_ROW_SELECT_FULL)
+    .select(USER_ROW_SELECT_WITH_SESSION_AND_STREAK)
     .eq("id", userId)
     .maybeSingle();
+
+  if (
+    full.error &&
+    isMissingColumnError(full.error, "chat_messages_since_last_card")
+  ) {
+    const withSession = await supabase
+      .from("users")
+      .select(USER_ROW_SELECT_WITH_SESSION)
+      .eq("id", userId)
+      .maybeSingle();
+    if (
+      withSession.error &&
+      !isMissingColumnError(withSession.error, "chat_draw_session_id")
+    ) {
+      return {
+        data: null,
+        error: withSession.error,
+        hasChatDrawSessionColumn: true,
+        hasChatMessagesSinceLastCardColumn: false,
+      };
+    }
+    if (
+      withSession.error &&
+      isMissingColumnError(withSession.error, "chat_draw_session_id")
+    ) {
+      const base = await supabase
+        .from("users")
+        .select(USER_ROW_SELECT_BASE)
+        .eq("id", userId)
+        .maybeSingle();
+      if (base.error) {
+        return {
+          data: null,
+          error: base.error,
+          hasChatDrawSessionColumn: false,
+          hasChatMessagesSinceLastCardColumn: false,
+        };
+      }
+      return {
+        data: base.data
+          ? ({
+              ...base.data,
+              chat_draw_session_id: null,
+              chat_messages_since_last_card: 0,
+            } as UserRow)
+          : null,
+        error: null,
+        hasChatDrawSessionColumn: false,
+        hasChatMessagesSinceLastCardColumn: false,
+      };
+    }
+    return {
+      data: withSession.data
+        ? ({
+            ...withSession.data,
+            chat_messages_since_last_card: 0,
+          } as UserRow)
+        : null,
+      error: null,
+      hasChatDrawSessionColumn: true,
+      hasChatMessagesSinceLastCardColumn: false,
+    };
+  }
 
   if (full.error && !isMissingColumnError(full.error, "chat_draw_session_id")) {
     return {
       data: null,
       error: full.error,
       hasChatDrawSessionColumn: true,
+      hasChatMessagesSinceLastCardColumn: true,
     };
   }
 
@@ -108,14 +176,24 @@ async function fetchUserRowForChat(
       .eq("id", userId)
       .maybeSingle();
     if (base.error) {
-      return { data: null, error: base.error, hasChatDrawSessionColumn: false };
+      return {
+        data: null,
+        error: base.error,
+        hasChatDrawSessionColumn: false,
+        hasChatMessagesSinceLastCardColumn: false,
+      };
     }
     return {
       data: base.data
-        ? ({ ...base.data, chat_draw_session_id: null } as UserRow)
+        ? ({
+            ...base.data,
+            chat_draw_session_id: null,
+            chat_messages_since_last_card: 0,
+          } as UserRow)
         : null,
       error: null,
       hasChatDrawSessionColumn: false,
+      hasChatMessagesSinceLastCardColumn: false,
     };
   }
 
@@ -123,6 +201,7 @@ async function fetchUserRowForChat(
     data: full.data as UserRow | null,
     error: null,
     hasChatDrawSessionColumn: true,
+    hasChatMessagesSinceLastCardColumn: true,
   };
 }
 
@@ -427,6 +506,8 @@ export async function POST(req: Request) {
   let profile: UserRow;
   /** `false` se in Supabase manca ancora la colonna `chat_draw_session_id` (vedi sql/chat-draw-session-id.sql). */
   let dbHasChatDrawSessionColumn = true;
+  /** `false` se manca `chat_messages_since_last_card` (vedi sql/chat-messages-since-last-card.sql). */
+  let dbHasChatMessagesSinceLastCardColumn = true;
 
   if (!isGuest) {
     console.log("[chat API] before users query");
@@ -434,8 +515,10 @@ export async function POST(req: Request) {
       data: firstUserRow,
       error: firstUserErr,
       hasChatDrawSessionColumn: col1,
+      hasChatMessagesSinceLastCardColumn: col1streak,
     } = await fetchUserRowForChat(supabase, userId);
     dbHasChatDrawSessionColumn = col1;
+    dbHasChatMessagesSinceLastCardColumn = col1streak;
     if (!col1) {
       console.warn(
         "[chat API] users.chat_draw_session_id missing — run sql/chat-draw-session-id.sql in Supabase (chat works; session-based card dedup disabled until then).",
@@ -497,8 +580,10 @@ export async function POST(req: Request) {
       data: userRow,
       error: secondUserErr,
       hasChatDrawSessionColumn: col2,
+      hasChatMessagesSinceLastCardColumn: col2streak,
     } = await fetchUserRowForChat(supabase, userId);
     dbHasChatDrawSessionColumn = col2;
+    dbHasChatMessagesSinceLastCardColumn = col2streak;
 
     console.log("[chat API] users query result:", userRow);
     console.error("[chat API] users query error:", secondUserErr);
@@ -513,6 +598,8 @@ export async function POST(req: Request) {
       userRow = retrySelect.data;
       secondUserErr = retrySelect.error;
       dbHasChatDrawSessionColumn = retrySelect.hasChatDrawSessionColumn;
+      dbHasChatMessagesSinceLastCardColumn =
+        retrySelect.hasChatMessagesSinceLastCardColumn;
       console.error("[chat API] secondUserErr:", secondUserErr);
     }
 
@@ -758,7 +845,9 @@ export async function POST(req: Request) {
   );
   const isMeaningfulMessage = userMessage.length > 20;
 
-  let topic = detectTopic(userMessage);
+  /** Solo regex: deve coincidere col client (`computeWillDrawCard` / typing indicator). */
+  const topicForCard = detectTopic(userMessage);
+  let topic = topicForCard;
   if (
     topic === null &&
     prevCount > 0 &&
@@ -784,10 +873,24 @@ export async function POST(req: Request) {
       ? assistantRows[assistantRows.length - 1]!.content
       : null;
 
+  /**
+   * Stessa sessione browser: escludi l’ultima carta dal sorteggio.
+   * Nuovo login: client invia chatSessionId diverso da quello salvato → non escludere (stessa carta può uscire di nuovo).
+   * Client legacy senza chatSessionId: escludi sempre se c’è last_card_name.
+   * Se in DB non c’è ancora chat_draw_session_id (prima sync), non è “nuovo login” → escludi.
+   */
+  const storedSessionId = profile.chat_draw_session_id ?? null;
+  const forceFirstMessageInNewSession =
+    !isGuest &&
+    chatSessionId != null &&
+    (storedSessionId == null || storedSessionId !== chatSessionId);
+  const msgsSince = profile.chat_messages_since_last_card ?? 0;
+
   const willDraw = computeWillDrawCard({
     isGuest,
     userMessage,
-    topic,
+    topicRegex: topicForCard,
+    topicForSession: topic,
     timeframe,
     prevCount,
     plan,
@@ -798,15 +901,9 @@ export async function POST(req: Request) {
     assistantCountBefore,
     historyLen,
     lastAssistantContent,
+    forceFirstMessageInNewSession,
+    userMessagesSinceLastCard: msgsSince,
   });
-
-  /**
-   * Stessa sessione browser: escludi l’ultima carta dal sorteggio.
-   * Nuovo login: client invia chatSessionId diverso da quello salvato → non escludere (stessa carta può uscire di nuovo).
-   * Client legacy senza chatSessionId: escludi sempre se c’è last_card_name.
-   * Se in DB non c’è ancora chat_draw_session_id (prima sync), non è “nuovo login” → escludi.
-   */
-  const storedSessionId = profile.chat_draw_session_id ?? null;
   const isNewBrowserSessionAfterReLogin =
     !isGuest &&
     chatSessionId != null &&
@@ -843,8 +940,6 @@ export async function POST(req: Request) {
     });
   }
 
-  trackingData.cards_shown = nextCount;
-
   if (
     !isGuest &&
     (hasCard ||
@@ -861,14 +956,12 @@ export async function POST(req: Request) {
       funnel_d1_card_count?: number;
       chat_draw_session_id?: string;
     } = {};
-    if (hasCard) {
-      updatePayload.cards_shown = nextCount;
-      updatePayload.last_card_name = cards[0]?.name ?? null;
-      if (isFunnelDay1) {
-        updatePayload.funnel_d1_card_count =
-          (profile.funnel_d1_card_count ?? 0) + 1;
-      }
-    }
+    /**
+     * NON aggiornare qui cards_shown / last_card_name / funnel_d1_card_count: prima venivano
+     * scritti prima di OpenAI e dell’insert messaggi — se l’API falliva o il client non mostrava
+     * la risposta, il limite 3 carte risultava consumato senza un turno completato.
+     * I contatori carta si aggiornano solo dopo insert messaggi riuscito (vedi sotto).
+     */
     if (currentContext.topic !== null) {
       updatePayload.last_topic = currentContext.topic;
     }
@@ -918,8 +1011,10 @@ export async function POST(req: Request) {
     variant_type,
     /** Fase intro (4–8 frasi circa) finché non parte il tiro; al primo tiro evita risposte troppo corte. */
     introPhase: prevCount === 0 && !willDraw,
-    /** Prime tre carte estratte: interpretazione sostanziosa (prompt allineato). */
-    firstCardInSession: willDraw && prevCount < 3,
+    /** Prime tre carte in sessione, oppure primo messaggio dopo login (sessione nuova): interpretazione sostanziosa. */
+    firstCardInSession:
+      willDraw &&
+      (prevCount < 3 || forceFirstMessageInNewSession),
     /** Evita che STRICT/CORE spingano «solo domanda timeframe» al posto dell’interpretazione. */
     cardDrawnThisTurn: hasCard,
     locale,
@@ -990,6 +1085,49 @@ console.log("SYSTEM PROMPT 👉", systemPrompt);
     );
   }
 
+  /** Allineato al DB: se l’update contatori fallisce, il client non deve avanzare cardsShown in memoria. */
+  let cardsShownForSync = nextCount;
+  if (!isGuest && hasCard) {
+    const cardUpdate: {
+      cards_shown: number;
+      last_card_name: string | null;
+      funnel_d1_card_count?: number;
+      chat_messages_since_last_card?: number;
+    } = {
+      cards_shown: nextCount,
+      last_card_name: cards[0]?.name ?? null,
+    };
+    if (isFunnelDay1) {
+      cardUpdate.funnel_d1_card_count =
+        (profile.funnel_d1_card_count ?? 0) + 1;
+    }
+    if (dbHasChatMessagesSinceLastCardColumn) {
+      cardUpdate.chat_messages_since_last_card = 0;
+    }
+    const { error: cardUpErr } = await supabase
+      .from("users")
+      .update(cardUpdate)
+      .eq("id", userId);
+    if (cardUpErr) {
+      /** Messaggi già in DB: non 500 (evita doppio invio lato client); contatore da verificare lato ops. */
+      console.error("[chat API] ERROR: update card counters after save", cardUpErr);
+      cardsShownForSync = prevCount;
+    }
+  } else if (!isGuest && !hasCard && dbHasChatMessagesSinceLastCardColumn) {
+    const { error: streakErr } = await supabase
+      .from("users")
+      .update({ chat_messages_since_last_card: msgsSince + 1 })
+      .eq("id", userId);
+    if (streakErr) {
+      console.error(
+        "[chat API] ERROR: update chat_messages_since_last_card after save",
+        streakErr,
+      );
+    }
+  }
+
+  trackingData.cards_shown = cardsShownForSync;
+
   console.log("[chat API] SUCCESS RESPONSE");
   trackingData.converted = false;
   persistExperimentTracking();
@@ -1004,6 +1142,15 @@ console.log("SYSTEM PROMPT 👉", systemPrompt);
       ? currentContext.timeframe
       : profile.last_timeframe ?? null;
 
+  const syncUserMessagesSinceLastCard =
+    !isGuest && dbHasChatMessagesSinceLastCardColumn
+      ? hasCard
+        ? 0
+        : msgsSince + 1
+      : msgsSince;
+  const syncChatDrawSessionIdFromDb =
+    chatSessionId ?? profile.chat_draw_session_id ?? null;
+
   return NextResponse.json({
     type: "MESSAGE",
     reply,
@@ -1012,7 +1159,7 @@ console.log("SYSTEM PROMPT 👉", systemPrompt);
       ? {}
       : {
           chatSync: {
-            cardsShown: nextCount,
+            cardsShown: cardsShownForSync,
             lastTopic: mergedLastTopic,
             lastTimeframe: mergedLastTimeframe,
             plan,
@@ -1020,6 +1167,8 @@ console.log("SYSTEM PROMPT 👉", systemPrompt);
             funnelAnchorDate: funnelAnchor,
             historyLen: historyLen + 2,
             assistantCount: assistantCountBefore + 1,
+            userMessagesSinceLastCard: syncUserMessagesSinceLastCard,
+            chatDrawSessionIdFromDb: syncChatDrawSessionIdFromDb,
           },
         }),
   });

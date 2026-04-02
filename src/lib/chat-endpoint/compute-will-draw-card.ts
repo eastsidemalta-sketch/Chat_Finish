@@ -1,7 +1,8 @@
 /**
  * Logica allineata a `src/app/api/chat/route.ts` per sapere se in questo turno
  * verrà generata una carta (solo utenti autenticati).
- * Sul client `topic` di solito viene da `detectTopic` soltanto (niente semantic).
+ * `topicRegex` = solo `detectTopic` (come il client); `topicForSession` sul server
+ * include anche la classificazione semantica, per confrontare `last_topic` nel DB.
  */
 
 export function detectTopic(message: string): string | null {
@@ -18,7 +19,11 @@ export function detectTopic(message: string): string | null {
   if (/\b(money|finance|soldi|dinero)\b/i.test(t)) {
     return "money";
   }
-  if (/\b(life|vita|path|destino|everything)\b/i.test(t)) {
+  if (
+    /\b(life|vita|path|destino|everything|salute|mentale|benessere|ansia|stress)\b/i.test(
+      t,
+    )
+  ) {
     return "life";
   }
   return null;
@@ -34,7 +39,11 @@ export function detectTimeframe(message: string): string | null {
   if (/\b(present|now|oggi|hoy|currently|today)\b/i.test(t)) {
     return "present";
   }
-  if (/\b(future|futuro|will|ahead|tomorrow|mañana|domani)\b/i.test(t)) {
+  if (
+    /\b(future|futuro|avvenire|will|ahead|tomorrow|mañana|domani|prossim|in\s+futuro)\b/i.test(
+      t,
+    )
+  ) {
     return "future";
   }
   return null;
@@ -49,12 +58,31 @@ export type ChatSyncPayload = {
   funnelAnchorDate: string | null;
   historyLen: number;
   assistantCount: number;
+  /** Messaggi utente dopo l’ultimo tiro (DB); per allineare typing / `computeWillDrawCard`. */
+  userMessagesSinceLastCard: number;
+  /** Valore salvato in `users.chat_draw_session_id` (confronto con sessionStorage). */
+  chatDrawSessionIdFromDb: string | null;
 };
+
+/**
+ * Messaggio lungo dopo la prima carta che sposta focus (futuro, salute mentale, nuova lettura).
+ * Evita un secondo tiro su «sì» / riflessioni brevi sulla stessa carta.
+ */
+export function userMessageSuggestsSecondSpread(userMessage: string): boolean {
+  const t = userMessage.trim();
+  if (t.length < 18) return false;
+  return /\b(?:futuro|avvenire|domani|prossim|un[''\u2019]altra|un[''\u2019]altra\s+lettura|nuova\s+fase|salute\s+mentale|benessere\s+mentale|benessere|ansia|stato\s+mentale|cammino|percorso|insight|esplorare|approfondire|concentrarci|voglio\s+vedere|vorrei\s+vedere|nuovo\s+aspetto|altro\s+aspetto|terza\s+carta|altra\s+domanda)\b/i.test(
+    t,
+  );
+}
 
 export type WillDrawCardInput = {
   isGuest: boolean;
   userMessage: string;
-  topic: string | null;
+  /** Solo `detectTopic` (regex), allineato al client — per `isNewDirection`. */
+  topicRegex: string | null;
+  /** Topic per confronto con `last_topic` (server: semantic+regex; client: solo regex). */
+  topicForSession: string | null;
   timeframe: string | null;
   prevCount: number;
   plan: string;
@@ -66,12 +94,22 @@ export type WillDrawCardInput = {
   historyLen: number;
   /** Ultimo messaggio assistente (testo); per sì brevi dopo «un’altra carta?». */
   lastAssistantContent?: string | null;
+  /** Primo messaggio con nuovo `chatSessionId` (login / tab): carta obbligatoria se il piano lo consente. */
+  forceFirstMessageInNewSession?: boolean;
+  /**
+   * Messaggi utente già registrati dopo l’ultimo tiro con carta (`users.chat_messages_since_last_card`).
+   * A soglia → nuovo tiro obbligatorio.
+   */
+  userMessagesSinceLastCard?: number;
 };
+
+/** Massimo messaggi utente consecutivi senza nuova carta dopo un tiro; al successivo si forza il tiro. */
+export const MAX_USER_MESSAGES_WITHOUT_NEW_CARD = 2;
 
 /** L’utente chiede esplicitamente un nuovo tiro nello stesso messaggio. */
 export function userExplicitlyWantsAnotherCard(userMessage: string): boolean {
   const t = userMessage.trim();
-  return /\b(un[''\u2019]altra carta|altra carta|nuova carta|altra tirata|pesc(?:a|are|o|hi)|estra(?:i|ggo|ggi)|tira(?:re)?\s+(?:un[''\u2019]?a\s+)?carta|another card|otra carta|nova carta)\b/i.test(
+  return /\b(un[''\u2019]altra carta|altra carta|seconda carta|terza carta|nuova carta|altra tirata|pesc(?:a|are|o|hi)|estra(?:i|ggo|ggi)|tira(?:re)?\s+(?:un[''\u2019]?a\s+)?carta|another card|second card|third card|otra carta|nova carta|segunda carta)\b/i.test(
     t,
   );
 }
@@ -100,7 +138,8 @@ export function computeWillDrawCard(input: WillDrawCardInput): boolean {
   const {
     isGuest,
     userMessage,
-    topic,
+    topicRegex,
+    topicForSession,
     timeframe,
     prevCount,
     plan,
@@ -109,6 +148,8 @@ export function computeWillDrawCard(input: WillDrawCardInput): boolean {
     lastTopic,
     lastTimeframe,
     lastAssistantContent = null,
+    forceFirstMessageInNewSession = false,
+    userMessagesSinceLastCard = 0,
   } = input;
 
   /** Ospite (nessun JWT): mai carte — le tirate sono solo per utenti autenticati. */
@@ -120,28 +161,45 @@ export function computeWillDrawCard(input: WillDrawCardInput): boolean {
   }
 
   const lastContext = { topic: lastTopic, timeframe: lastTimeframe };
-  const currentContext = { topic, timeframe };
 
   const isFirstCard = prevCount === 0;
   const topicChanged =
-    currentContext.topic !== null && currentContext.topic !== lastContext.topic;
+    topicForSession !== null && topicForSession !== lastContext.topic;
   const timeframeChanged =
-    currentContext.timeframe !== null &&
-    currentContext.timeframe !== lastContext.timeframe;
+    timeframe !== null && timeframe !== lastContext.timeframe;
   const isNewDirection =
-    currentContext.topic === null && userMessage.length > 20 && prevCount > 0;
+    topicRegex === null &&
+    userMessage.length > 20 &&
+    prevCount > 0;
 
   const explicitWantsAnotherCard =
     userExplicitlyWantsAnotherCard(userMessage) ||
     (lastAssistantOfferedAnotherCard(lastAssistantContent) &&
       isShortAffirmationForCard(userMessage));
 
+  /**
+   * Dopo una o più carte già mostrate (fino a 2): nuova domanda (futuro, salute mentale, ecc.) → tiro con immagine.
+   * Allineato al limite free 3 carte (`prevCount` 0 = prima carta, 1 = seconda, 2 = terza).
+   */
+  const secondSpreadExploration =
+    prevCount >= 1 &&
+    prevCount < 3 &&
+    userMessageSuggestsSecondSpread(userMessage) &&
+    !isShortAffirmationForCard(userMessage);
+
   const shouldGenerateCard =
     isFirstCard ||
     topicChanged ||
     timeframeChanged ||
     isNewDirection ||
-    explicitWantsAnotherCard;
+    explicitWantsAnotherCard ||
+    secondSpreadExploration;
+
+  const mustDrawFromStreak =
+    userMessagesSinceLastCard >= MAX_USER_MESSAGES_WITHOUT_NEW_CARD;
+
+  const mustDraw =
+    forceFirstMessageInNewSession || mustDrawFromStreak || shouldGenerateCard;
 
   /** Solo giorno funnel 0 e meno di 3 carte già mostrate (free + anchor). */
   const allowNewCardDraw =
@@ -151,11 +209,8 @@ export function computeWillDrawCard(input: WillDrawCardInput): boolean {
     (visitDayOffset === 0 && prevCount < 3);
 
   /**
-   * Unico gate “soft” lato conversazione: utente autenticato (`!isGuest` sopra) + regole sotto.
-   * Nessun ritardo sul primo messaggio: dopo il login la prima carta può uscire al primo turno se
-   * `shouldGenerateCard` è vero (es. prima carta in sessione: prevCount === 0).
+   * `forceFirstMessageInNewSession`: dopo login / nuovo tab, prima carta nel turno corrente.
+   * Streak: dopo al massimo `MAX_USER_MESSAGES_WITHOUT_NEW_CARD` messaggi senza carta, tiro forzato.
    */
-  return (
-    !isGuest && shouldGenerateCard && allowNewCardDraw
-  );
+  return mustDraw && allowNewCardDraw;
 }

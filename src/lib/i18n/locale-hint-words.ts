@@ -341,6 +341,9 @@ export const IT_HINTS = new Set<string>([
   "stiamo",
   "stanno",
   "male",
+  /** Distinto da «salud» (ES): evita falsi positivi su frasi tipo «la mia salute». */
+  "salute",
+  "benessere",
   "salve",
   "buongiorno",
   "buonasera",
