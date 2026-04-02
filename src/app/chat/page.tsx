@@ -11,7 +11,7 @@ import {
 } from "react";
 
 import { useLocale } from "@/contexts/locale-context";
-import { browserListsItalian, FALLBACK_LOCALE } from "@/lib/i18n/config";
+import { FALLBACK_LOCALE } from "@/lib/i18n/config";
 import { introWelcomeReplyMatchesLocale } from "@/lib/i18n/intro-welcome-validate";
 import { detectLocaleFromUserText } from "@/lib/i18n/detect-language";
 import {
@@ -310,6 +310,13 @@ export default function ChatPage() {
   const [showTyping, setShowTyping] = useState(false);
   /** Messaggio lungo “analizziamo con le carte” solo se questo turno prevede un tiro (loggato). */
   const [typingWithCardProse, setTypingWithCardProse] = useState(false);
+  /**
+   * Lingua per barra in basso, login soft e testo “analizzando”: allineata a `locale` (nessun cambio
+   * automatico da detection; l’utente conferma prima con `suggestedLocale`).
+   */
+  const [chromeLocale, setChromeLocale] = useState<AppLocale | null>(null);
+  const [suggestedLocale, setSuggestedLocale] = useState<AppLocale | null>(null);
+  const uiLocale = chromeLocale ?? locale;
   const chatSyncRef = useRef<ChatSyncPayload | null>(null);
   const lastMessageRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -590,8 +597,8 @@ export default function ChatPage() {
 
   const softLoginMessage = useMemo(() => {
     if (!showSoftLogin) return "";
-    return pickSoftLoginCopy(locale);
-  }, [showSoftLogin, locale]);
+    return pickSoftLoginCopy(uiLocale);
+  }, [showSoftLogin, uiLocale]);
 
   /** Primo nome al primo contatto: inviato a /api/chat per evitare che il modello lo usi come terza persona. */
   const clientFirstNameForApi = useMemo(() => {
@@ -617,6 +624,18 @@ export default function ChatPage() {
     }, 800 + Math.random() * 400);
   }, []);
 
+  function confirmLanguageSwitch() {
+    if (suggestedLocale) {
+      setLocale(suggestedLocale);
+      setChromeLocale(null);
+      setSuggestedLocale(null);
+    }
+  }
+
+  function rejectLanguageSwitch() {
+    setSuggestedLocale(null);
+  }
+
   async function sendMessage(message: string, force = false) {
     if (!message.trim()) return;
     if (!isReady) return;
@@ -630,16 +649,10 @@ export default function ChatPage() {
     /** Lingua per l'API: stesso turno del messaggio (evita race con setState React). */
     const detectedLocale = detectLocaleFromUserText(text);
     const apiLocale = detectedLocale ?? locale;
+    /** Barra + login soft: lingua UI (`locale`), non la lingua rilevata nel messaggio. */
+    setChromeLocale(locale);
     if (detectedLocale && detectedLocale !== locale) {
-      const keepItalianUi =
-        detectedLocale === "en" &&
-        locale === "it" &&
-        browserListsItalian();
-      if (!keepItalianUi) {
-        queueMicrotask(() => {
-          setLocale(detectedLocale);
-        });
-      }
+      setSuggestedLocale(detectedLocale);
     }
     const isFirstMessageName =
       firstUserMessageRef.current &&
@@ -660,7 +673,7 @@ export default function ChatPage() {
         {
           id: newId(),
           role: "ai" as const,
-          content: formatChatFirstNameAck(locale, firstNameForAck),
+          content: formatChatFirstNameAck(apiLocale, firstNameForAck),
         },
       ]);
     }
@@ -793,7 +806,7 @@ export default function ChatPage() {
           {
             id: newId(),
             role: "ai",
-            content: tChat(locale, "paywallInline"),
+            content: tChat(apiLocale, "paywallInline"),
           },
         ]);
 
@@ -828,7 +841,7 @@ export default function ChatPage() {
         {
           id: newId(),
           role: "ai",
-          content: tChat(locale, "errorGeneric"),
+          content: tChat(apiLocale, "errorGeneric"),
         },
       ]);
     } finally {
@@ -1034,21 +1047,21 @@ export default function ChatPage() {
                       }}
                       className="rounded-xl bg-white/10 px-3 py-2.5 text-left text-sm font-medium text-neutral-100 ring-1 ring-white/15 transition hover:bg-white/15"
                     >
-                      {tChat(locale, "softLoginGoogle")}
+                      {tChat(uiLocale, "softLoginGoogle")}
                     </button>
                     <button
                       type="button"
                       onClick={() => console.log("login clicked")}
                       className="rounded-xl bg-white/10 px-3 py-2.5 text-left text-sm font-medium text-neutral-100 ring-1 ring-white/15 transition hover:bg-white/15"
                     >
-                      {tChat(locale, "softLoginFacebook")}
+                      {tChat(uiLocale, "softLoginFacebook")}
                     </button>
                     <button
                       type="button"
                       onClick={() => console.log("login clicked")}
                       className="rounded-xl bg-white/10 px-3 py-2.5 text-left text-sm font-medium text-neutral-100 ring-1 ring-white/15 transition hover:bg-white/15"
                     >
-                      {tChat(locale, "softLoginEmail")}
+                      {tChat(uiLocale, "softLoginEmail")}
                     </button>
                   </div>
                 </div>
@@ -1069,7 +1082,7 @@ export default function ChatPage() {
                     <p className="mx-auto flex max-w-[520px] flex-wrap items-baseline gap-x-1 text-[15px] leading-relaxed tracking-[0.01em]">
                       {typingWithCardProse ? (
                         <>
-                          <span>{tChat(locale, "chatAnalyzingWithCards")}</span>
+                          <span>{tChat(uiLocale, "chatAnalyzingWithCards")}</span>
                           <span
                             className="inline-flex translate-y-px gap-0.5 pl-0.5"
                             aria-hidden
@@ -1111,6 +1124,30 @@ export default function ChatPage() {
         </div>
 
         <div className="fixed bottom-0 left-0 right-0 z-20 border-t border-white/10 bg-black/80 px-4 pt-3 backdrop-blur pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
+          {suggestedLocale ? (
+            <div className="mx-auto mb-3 max-w-md rounded-xl border border-white/15 bg-neutral-900/90 px-3 py-2.5 text-sm text-neutral-100">
+              <p className="mb-2 leading-snug">
+                Sembra che tu stia scrivendo in un&apos;altra lingua. Vuoi
+                cambiare lingua?
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={confirmLanguageSwitch}
+                  className="rounded-lg bg-white px-3 py-1.5 text-xs font-medium text-neutral-950"
+                >
+                  Sì
+                </button>
+                <button
+                  type="button"
+                  onClick={rejectLanguageSwitch}
+                  className="rounded-lg bg-white/10 px-3 py-1.5 text-xs font-medium text-neutral-100 ring-1 ring-white/15"
+                >
+                  Annulla
+                </button>
+              </div>
+            </div>
+          ) : null}
           <form
             className="mx-auto flex max-w-md gap-2"
             onSubmit={(e) => void handleSend(e)}
@@ -1119,7 +1156,7 @@ export default function ChatPage() {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder={tChat(locale, "inputPlaceholder")}
+              placeholder={tChat(uiLocale, "inputPlaceholder")}
               autoComplete="off"
               disabled={busy || !isReady}
               className="min-w-0 flex-1 rounded-xl border border-white/15 bg-neutral-900 px-3 py-2.5 text-sm text-white placeholder:text-neutral-500 disabled:opacity-50"
@@ -1129,7 +1166,7 @@ export default function ChatPage() {
               disabled={busy || !isReady}
               className="shrink-0 rounded-xl bg-white px-4 py-2.5 text-sm font-medium text-neutral-950 disabled:opacity-50"
             >
-              {tChat(locale, "send")}
+              {tChat(uiLocale, "send")}
             </button>
           </form>
         </div>
