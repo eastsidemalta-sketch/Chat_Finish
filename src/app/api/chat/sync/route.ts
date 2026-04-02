@@ -1,10 +1,29 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import type { PostgrestError } from "@supabase/supabase-js";
 
 import type { ChatSyncPayload } from "@/lib/chat-endpoint/compute-will-draw-card";
+import { computeNextMessagePaywallLocked } from "@/lib/chat-endpoint/chat-next-message-paywall";
 import { getChatEndpointSupabaseAdmin } from "@/lib/chat-endpoint/supabase-admin";
 
 export const runtime = "nodejs";
+
+const SYNC_SELECT_WITH_DAILY_CARDS =
+  "plan, cards_shown, last_topic, last_timeframe, funnel_anchor_date, funnel_d1_card_count, chat_draw_session_id, chat_messages_since_last_card, chat_free_quota_since, chat_cards_last_utc_day, chat_cards_count_on_last_utc_day";
+const SYNC_SELECT_WITHOUT_DAILY_CARDS =
+  "plan, cards_shown, last_topic, last_timeframe, funnel_anchor_date, funnel_d1_card_count, chat_draw_session_id, chat_messages_since_last_card, chat_free_quota_since";
+
+function isMissingColumnError(
+  err: PostgrestError | null,
+  column: string,
+): boolean {
+  return Boolean(
+    err &&
+      err.code === "42703" &&
+      typeof err.message === "string" &&
+      err.message.includes(column),
+  );
+}
 
 function parseBearerToken(authHeader: string | null): string | null {
   if (!authHeader?.trim()) return null;
@@ -53,13 +72,26 @@ export async function GET(req: Request) {
 
   const supabase = getChatEndpointSupabaseAdmin();
 
-  const { data: row, error: rowErr } = await supabase
+  let hasDailyCardsColumn = true;
+  let rowRes = await supabase
     .from("users")
-    .select(
-      "plan, cards_shown, last_topic, last_timeframe, funnel_anchor_date, chat_draw_session_id, chat_messages_since_last_card",
-    )
+    .select(SYNC_SELECT_WITH_DAILY_CARDS)
     .eq("id", user.id)
     .maybeSingle();
+
+  if (
+    rowRes.error &&
+    isMissingColumnError(rowRes.error, "chat_cards_last_utc_day")
+  ) {
+    hasDailyCardsColumn = false;
+    rowRes = await supabase
+      .from("users")
+      .select(SYNC_SELECT_WITHOUT_DAILY_CARDS)
+      .eq("id", user.id)
+      .maybeSingle();
+  }
+
+  const { data: row, error: rowErr } = rowRes;
 
   if (rowErr) {
     console.error("[chat/sync] users read", rowErr);
@@ -79,7 +111,9 @@ export async function GET(req: Request) {
     historyLen: 0,
     assistantCount: 0,
     userMessagesSinceLastCard: 0,
+    cardsDrawnTodayUtc: 0,
     chatDrawSessionIdFromDb: null,
+    nextMessagePaywall: false,
   });
 
   if (!row) {
@@ -107,7 +141,28 @@ export async function GET(req: Request) {
   const r = row as {
     chat_draw_session_id?: string | null;
     chat_messages_since_last_card?: number | null;
+    funnel_d1_card_count?: number | null;
+    chat_free_quota_since?: string | null;
+    chat_cards_last_utc_day?: string | null;
+    chat_cards_count_on_last_utc_day?: number | null;
   };
+  const cardsDrawnTodayUtc =
+    hasDailyCardsColumn && r.chat_cards_last_utc_day === todayUtc
+      ? (r.chat_cards_count_on_last_utc_day ?? 0)
+      : 0;
+  const nextMessagePaywall = await computeNextMessagePaywallLocked(
+    supabase,
+    user.id,
+    {
+      plan,
+      funnelAnchorDate: funnelAnchor,
+      visitDayOffset,
+      cardsShown: row.cards_shown ?? 0,
+      funnelD1CardCount: r.funnel_d1_card_count ?? 0,
+      freeQuotaSinceIso: r.chat_free_quota_since ?? null,
+    },
+  );
+
   const chatSync: ChatSyncPayload = {
     cardsShown: row.cards_shown ?? 0,
     lastTopic: row.last_topic ?? null,
@@ -118,7 +173,9 @@ export async function GET(req: Request) {
     historyLen: historyLen ?? 0,
     assistantCount: assistantCount ?? 0,
     userMessagesSinceLastCard: r.chat_messages_since_last_card ?? 0,
+    cardsDrawnTodayUtc,
     chatDrawSessionIdFromDb: r.chat_draw_session_id ?? null,
+    nextMessagePaywall,
   };
 
   return NextResponse.json({ chatSync });

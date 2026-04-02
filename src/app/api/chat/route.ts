@@ -20,7 +20,16 @@ import {
   computeWillDrawCard,
   detectTimeframe,
   detectTopic,
+  MAX_USER_MESSAGES_WITHOUT_NEW_CARD,
 } from "@/lib/chat-endpoint/compute-will-draw-card";
+import {
+  FREE_CHAT_ASSISTANT_LIMIT_ANCHOR_DAY,
+  FREE_CHAT_ASSISTANT_LIMIT_VISIT_DAY_1_2,
+} from "@/lib/chat-endpoint/free-chat-limits";
+import {
+  computeNextMessagePaywallLocked,
+  countAssistantMessagesOnUtcDaySince,
+} from "@/lib/chat-endpoint/chat-next-message-paywall";
 import { sanitizeTarotAssistantReply } from "@/lib/chat-endpoint/sanitize-tarot-reply";
 import { getChatEndpointSupabaseAdmin } from "@/lib/chat-endpoint/supabase-admin";
 import {
@@ -58,12 +67,20 @@ type UserRow = {
   funnel_d1_card_count: number | null;
   /** Messaggi utente dopo l’ultimo tiro con carta (soglia → tiro forzato). */
   chat_messages_since_last_card?: number | null;
+  /** Limite 10 messaggi assistente free: contano solo i messaggi con created_at >= questo istante (post-login). */
+  chat_free_quota_since?: string | null;
+  /** Giorno UTC (YYYY-MM-DD) dell’ultimo aggiornamento del contatore carte giornaliere (giorni funnel 1–2). */
+  chat_cards_last_utc_day?: string | null;
+  /** Carte tirate in `chat_cards_last_utc_day` (max 2/giorno UTC in quei giorni). */
+  chat_cards_count_on_last_utc_day?: number | null;
 };
 
 const USER_ROW_SELECT_BASE =
   "id, plan, cards_shown, last_topic, last_timeframe, last_card_name, source_id, country_id, variant_type, funnel_anchor_date, funnel_d1_card_count";
 const USER_ROW_SELECT_WITH_SESSION = `${USER_ROW_SELECT_BASE}, chat_draw_session_id`;
 const USER_ROW_SELECT_WITH_SESSION_AND_STREAK = `${USER_ROW_SELECT_WITH_SESSION}, chat_messages_since_last_card`;
+const USER_ROW_SELECT_WITH_SESSION_STREAK_QUOTA = `${USER_ROW_SELECT_WITH_SESSION_AND_STREAK}, chat_free_quota_since`;
+const USER_ROW_SELECT_WITH_DAILY_CARDS = `${USER_ROW_SELECT_WITH_SESSION_STREAK_QUOTA}, chat_cards_last_utc_day, chat_cards_count_on_last_utc_day`;
 
 function isMissingColumnError(
   err: PostgrestError | null,
@@ -90,12 +107,40 @@ async function fetchUserRowForChat(
   error: PostgrestError | null;
   hasChatDrawSessionColumn: boolean;
   hasChatMessagesSinceLastCardColumn: boolean;
+  hasChatFreeQuotaSinceColumn: boolean;
+  hasChatDailyCardsColumn: boolean;
 }> {
-  const full = await supabase
+  let hasFreeQuotaSinceColumn = true;
+  let hasChatDailyCardsColumn = true;
+  let full = await supabase
     .from("users")
-    .select(USER_ROW_SELECT_WITH_SESSION_AND_STREAK)
+    .select(USER_ROW_SELECT_WITH_DAILY_CARDS)
     .eq("id", userId)
     .maybeSingle();
+
+  if (
+    full.error &&
+    isMissingColumnError(full.error, "chat_cards_last_utc_day")
+  ) {
+    hasChatDailyCardsColumn = false;
+    full = await supabase
+      .from("users")
+      .select(USER_ROW_SELECT_WITH_SESSION_STREAK_QUOTA)
+      .eq("id", userId)
+      .maybeSingle();
+  }
+
+  if (
+    full.error &&
+    isMissingColumnError(full.error, "chat_free_quota_since")
+  ) {
+    hasFreeQuotaSinceColumn = false;
+    full = await supabase
+      .from("users")
+      .select(USER_ROW_SELECT_WITH_SESSION_AND_STREAK)
+      .eq("id", userId)
+      .maybeSingle();
+  }
 
   if (
     full.error &&
@@ -115,6 +160,8 @@ async function fetchUserRowForChat(
         error: withSession.error,
         hasChatDrawSessionColumn: true,
         hasChatMessagesSinceLastCardColumn: false,
+        hasChatFreeQuotaSinceColumn: hasFreeQuotaSinceColumn,
+        hasChatDailyCardsColumn: false,
       };
     }
     if (
@@ -132,6 +179,8 @@ async function fetchUserRowForChat(
           error: base.error,
           hasChatDrawSessionColumn: false,
           hasChatMessagesSinceLastCardColumn: false,
+          hasChatFreeQuotaSinceColumn: false,
+          hasChatDailyCardsColumn: false,
         };
       }
       return {
@@ -140,11 +189,14 @@ async function fetchUserRowForChat(
               ...base.data,
               chat_draw_session_id: null,
               chat_messages_since_last_card: 0,
+              chat_free_quota_since: null,
             } as UserRow)
           : null,
         error: null,
         hasChatDrawSessionColumn: false,
         hasChatMessagesSinceLastCardColumn: false,
+        hasChatFreeQuotaSinceColumn: false,
+        hasChatDailyCardsColumn: false,
       };
     }
     return {
@@ -152,11 +204,14 @@ async function fetchUserRowForChat(
         ? ({
             ...withSession.data,
             chat_messages_since_last_card: 0,
+            chat_free_quota_since: null,
           } as UserRow)
         : null,
       error: null,
       hasChatDrawSessionColumn: true,
       hasChatMessagesSinceLastCardColumn: false,
+      hasChatFreeQuotaSinceColumn: hasFreeQuotaSinceColumn,
+      hasChatDailyCardsColumn: false,
     };
   }
 
@@ -166,6 +221,8 @@ async function fetchUserRowForChat(
       error: full.error,
       hasChatDrawSessionColumn: true,
       hasChatMessagesSinceLastCardColumn: true,
+      hasChatFreeQuotaSinceColumn: hasFreeQuotaSinceColumn,
+      hasChatDailyCardsColumn,
     };
   }
 
@@ -181,6 +238,8 @@ async function fetchUserRowForChat(
         error: base.error,
         hasChatDrawSessionColumn: false,
         hasChatMessagesSinceLastCardColumn: false,
+        hasChatFreeQuotaSinceColumn: false,
+        hasChatDailyCardsColumn: false,
       };
     }
     return {
@@ -189,11 +248,14 @@ async function fetchUserRowForChat(
             ...base.data,
             chat_draw_session_id: null,
             chat_messages_since_last_card: 0,
+            chat_free_quota_since: null,
           } as UserRow)
         : null,
       error: null,
       hasChatDrawSessionColumn: false,
       hasChatMessagesSinceLastCardColumn: false,
+      hasChatFreeQuotaSinceColumn: false,
+      hasChatDailyCardsColumn: false,
     };
   }
 
@@ -202,6 +264,8 @@ async function fetchUserRowForChat(
     error: null,
     hasChatDrawSessionColumn: true,
     hasChatMessagesSinceLastCardColumn: true,
+    hasChatFreeQuotaSinceColumn: hasFreeQuotaSinceColumn,
+    hasChatDailyCardsColumn,
   };
 }
 
@@ -215,28 +279,6 @@ function utcCalendarDaysBetween(anchorYmd: string, todayYmd: string): number {
   const a = Date.parse(`${anchorYmd}T00:00:00.000Z`);
   const t = Date.parse(`${todayYmd}T00:00:00.000Z`);
   return Math.round((t - a) / 86400000);
-}
-
-async function countAssistantMessagesOnUtcDay(
-  supabaseAdmin: ReturnType<typeof getChatEndpointSupabaseAdmin>,
-  userId: string,
-  anchorDate: string,
-): Promise<number> {
-  const start = `${anchorDate}T00:00:00.000Z`;
-  const endMs = Date.parse(`${anchorDate}T00:00:00.000Z`) + 24 * 60 * 60 * 1000;
-  const end = new Date(endMs).toISOString();
-  const { count, error } = await supabaseAdmin
-    .from("messages")
-    .select("*", { count: "exact", head: true })
-    .eq("user_id", userId)
-    .eq("role", "assistant")
-    .gte("created_at", start)
-    .lt("created_at", end);
-  if (error) {
-    console.error("[chat API] count assistant day:", error);
-    return 0;
-  }
-  return count ?? 0;
 }
 
 type AcquisitionInput = {
@@ -508,6 +550,10 @@ export async function POST(req: Request) {
   let dbHasChatDrawSessionColumn = true;
   /** `false` se manca `chat_messages_since_last_card` (vedi sql/chat-messages-since-last-card.sql). */
   let dbHasChatMessagesSinceLastCardColumn = true;
+  /** `false` se manca `chat_free_quota_since` (vedi sql/chat-free-quota-since.sql). */
+  let dbHasChatFreeQuotaSinceColumn = true;
+  /** `false` se mancano `chat_cards_*` (vedi sql/chat-cards-daily-utc.sql). */
+  let dbHasChatDailyCardsColumn = true;
 
   if (!isGuest) {
     console.log("[chat API] before users query");
@@ -516,12 +562,26 @@ export async function POST(req: Request) {
       error: firstUserErr,
       hasChatDrawSessionColumn: col1,
       hasChatMessagesSinceLastCardColumn: col1streak,
+      hasChatFreeQuotaSinceColumn: col1quota,
+      hasChatDailyCardsColumn: col1daily,
     } = await fetchUserRowForChat(supabase, userId);
     dbHasChatDrawSessionColumn = col1;
     dbHasChatMessagesSinceLastCardColumn = col1streak;
+    dbHasChatFreeQuotaSinceColumn = col1quota;
+    dbHasChatDailyCardsColumn = col1daily;
     if (!col1) {
       console.warn(
         "[chat API] users.chat_draw_session_id missing — run sql/chat-draw-session-id.sql in Supabase (chat works; session-based card dedup disabled until then).",
+      );
+    }
+    if (!col1quota) {
+      console.warn(
+        "[chat API] users.chat_free_quota_since missing — run sql/chat-free-quota-since.sql (limite 10 messaggi conta tutto il giorno UTC).",
+      );
+    }
+    if (!col1daily) {
+      console.warn(
+        "[chat API] users.chat_cards_last_utc_day missing — run sql/chat-cards-daily-utc.sql (limite 2 carte/giorno giorni 1–2 disabilitato fino ad allora).",
       );
     }
 
@@ -581,9 +641,13 @@ export async function POST(req: Request) {
       error: secondUserErr,
       hasChatDrawSessionColumn: col2,
       hasChatMessagesSinceLastCardColumn: col2streak,
+      hasChatFreeQuotaSinceColumn: col2quota,
+      hasChatDailyCardsColumn: col2daily,
     } = await fetchUserRowForChat(supabase, userId);
     dbHasChatDrawSessionColumn = col2;
     dbHasChatMessagesSinceLastCardColumn = col2streak;
+    dbHasChatFreeQuotaSinceColumn = col2quota;
+    dbHasChatDailyCardsColumn = col2daily;
 
     console.log("[chat API] users query result:", userRow);
     console.error("[chat API] users query error:", secondUserErr);
@@ -600,6 +664,8 @@ export async function POST(req: Request) {
       dbHasChatDrawSessionColumn = retrySelect.hasChatDrawSessionColumn;
       dbHasChatMessagesSinceLastCardColumn =
         retrySelect.hasChatMessagesSinceLastCardColumn;
+      dbHasChatFreeQuotaSinceColumn = retrySelect.hasChatFreeQuotaSinceColumn;
+      dbHasChatDailyCardsColumn = retrySelect.hasChatDailyCardsColumn;
       console.error("[chat API] secondUserErr:", secondUserErr);
     }
 
@@ -644,6 +710,7 @@ export async function POST(req: Request) {
       variant_type: null,
       funnel_anchor_date: null,
       funnel_d1_card_count: null,
+      chat_free_quota_since: null,
     };
     variant_type = normalizeVariantType(acquisition.variant_type);
   }
@@ -722,7 +789,7 @@ export async function POST(req: Request) {
     }
   }
 
-  /** Giorno 0 = primo giorno UTC (3 carte o 10 assistenti); 1–2 = visite 2–3 (solo 10 assistenti/giorno UTC); ≥3 = visita 4+ paywall diretto. */
+  /** Giorno 0 = primo giorno UTC (3 carte o 10 assistenti); 1–2 = visite 2–3 (5 assistenti/giorno UTC); ≥3 = visita 4+ paywall diretto. */
   const isFunnelDay1 = visitDayOffset === 0 && !isGuest;
 
   const funnelD1Cards = profile.funnel_d1_card_count ?? 0;
@@ -738,6 +805,35 @@ export async function POST(req: Request) {
         userId,
       );
     }
+  }
+
+  /** Limite 10 assistenti: solo messaggi dopo login (nuovo chatSessionId vs DB). */
+  let freeQuotaSinceIso: string | null = profile.chat_free_quota_since ?? null;
+  const isNewAuthSessionForQuota =
+    !isGuest &&
+    chatSessionId != null &&
+    (profile.chat_draw_session_id ?? null) !== chatSessionId;
+
+  if (isNewAuthSessionForQuota && dbHasChatFreeQuotaSinceColumn) {
+    const nowIso = new Date().toISOString();
+    const quotaPatch: {
+      chat_free_quota_since: string;
+      chat_draw_session_id?: string;
+    } = { chat_free_quota_since: nowIso };
+    if (dbHasChatDrawSessionColumn && chatSessionId) {
+      quotaPatch.chat_draw_session_id = chatSessionId;
+    }
+    const { error: quotaPatchErr } = await supabase
+      .from("users")
+      .update(quotaPatch)
+      .eq("id", userId);
+    if (!quotaPatchErr) {
+      profile = { ...profile, ...quotaPatch };
+      freeQuotaSinceIso = nowIso;
+    }
+  }
+  if (!dbHasChatFreeQuotaSinceColumn) {
+    freeQuotaSinceIso = null;
   }
 
   if (plan === "free" && !isGuest) {
@@ -775,30 +871,37 @@ export async function POST(req: Request) {
         return NextResponse.json({ type: "PAYWALL", reply: null, cards: [] });
       }
 
-      /** Giorno 0: 10 messaggi assistente (stesso giorno UTC dell’anchor). */
+      /** Giorno 0: 10 messaggi assistente (stesso giorno UTC dell’anchor); dopo login solo da `chat_free_quota_since`. */
       if (visitDayOffset === 0) {
-        const assistOnDay = await countAssistantMessagesOnUtcDay(
+        const assistOnDay = await countAssistantMessagesOnUtcDaySince(
           supabase,
           userId,
           funnelAnchor,
+          freeQuotaSinceIso,
         );
-        if (assistOnDay >= 10) {
+        if (assistOnDay >= FREE_CHAT_ASSISTANT_LIMIT_ANCHOR_DAY) {
           trackingData.paywall_seen = true;
           persistExperimentTracking();
           console.log("[TRACKING]", JSON.stringify(trackingData));
-          console.log("[FLOW] PAYWALL day1 assist only:", assistOnDay);
+          console.log(
+            "[FLOW] PAYWALL day1 assist only:",
+            assistOnDay,
+            "freeQuotaSince:",
+            freeQuotaSinceIso,
+          );
           return NextResponse.json({ type: "PAYWALL", reply: null, cards: [] });
         }
       }
 
-      /** Visite 2–3 (offset 1–2): solo limite 10 messaggi assistente nel giorno UTC corrente. */
+      /** Visite 2–3 (offset 1–2): limite messaggi assistente nel giorno UTC corrente. */
       if (visitDayOffset === 1 || visitDayOffset === 2) {
-        const assistToday = await countAssistantMessagesOnUtcDay(
+        const assistToday = await countAssistantMessagesOnUtcDaySince(
           supabase,
           userId,
           todayUtc,
+          freeQuotaSinceIso,
         );
-        if (assistToday >= 10) {
+        if (assistToday >= FREE_CHAT_ASSISTANT_LIMIT_VISIT_DAY_1_2) {
           trackingData.paywall_seen = true;
           persistExperimentTracking();
           console.log("[TRACKING]", JSON.stringify(trackingData));
@@ -807,6 +910,8 @@ export async function POST(req: Request) {
             assistToday,
             "offset:",
             visitDayOffset,
+            "freeQuotaSince:",
+            freeQuotaSinceIso,
             ")",
           );
           return NextResponse.json({ type: "PAYWALL", reply: null, cards: [] });
@@ -886,6 +991,13 @@ export async function POST(req: Request) {
     (storedSessionId == null || storedSessionId !== chatSessionId);
   const msgsSince = profile.chat_messages_since_last_card ?? 0;
 
+  const cardsDrawnTodayUtc =
+    !isGuest && dbHasChatDailyCardsColumn
+      ? profile.chat_cards_last_utc_day === todayUtc
+        ? (profile.chat_cards_count_on_last_utc_day ?? 0)
+        : 0
+      : 0;
+
   const willDraw = computeWillDrawCard({
     isGuest,
     userMessage,
@@ -903,6 +1015,7 @@ export async function POST(req: Request) {
     lastAssistantContent,
     forceFirstMessageInNewSession,
     userMessagesSinceLastCard: msgsSince,
+    cardsDrawnTodayUtc,
   });
   const isNewBrowserSessionAfterReLogin =
     !isGuest &&
@@ -924,6 +1037,9 @@ export async function POST(req: Request) {
   console.log("CARDS 👉", cards);
 
   const hasCard = Array.isArray(cards) && cards.length > 0;
+  /** Allineato alla carta effettivamente pescata (non solo a `willDraw`, utile se la generazione fallisse). */
+  const firstCardInSession =
+    hasCard && (prevCount < 3 || forceFirstMessageInNewSession);
   const nextCount = hasCard ? prevCount + 1 : prevCount;
 
   if (
@@ -1005,6 +1121,12 @@ export async function POST(req: Request) {
       content: m.content,
     }));
 
+  const bridgeTowardNextCardDraw =
+    !isGuest &&
+    !hasCard &&
+    prevCount >= 1 &&
+    msgsSince < MAX_USER_MESSAGES_WITHOUT_NEW_CARD;
+
   let systemPrompt = buildChatSystemPrompt({
     plan,
     historyLength: openaiMessages.length,
@@ -1012,11 +1134,11 @@ export async function POST(req: Request) {
     /** Fase intro (4–8 frasi circa) finché non parte il tiro; al primo tiro evita risposte troppo corte. */
     introPhase: prevCount === 0 && !willDraw,
     /** Prime tre carte in sessione, oppure primo messaggio dopo login (sessione nuova): interpretazione sostanziosa. */
-    firstCardInSession:
-      willDraw &&
-      (prevCount < 3 || forceFirstMessageInNewSession),
+    firstCardInSession,
     /** Evita che STRICT/CORE spingano «solo domanda timeframe» al posto dell’interpretazione. */
     cardDrawnThisTurn: hasCard,
+    /** Tra un tiro e l’altro (max due messaggi senza carta): orientare il dialogo verso il prossimo tiro. */
+    bridgeTowardNextCardDraw,
     locale,
     isGuest,
     ...(clientFirstName ? { clientFirstName } : {}),
@@ -1037,6 +1159,9 @@ console.log("SYSTEM PROMPT 👉", systemPrompt);
   const ai = await callOpenAIChat({
     systemPrompt,
     messages: [...openaiMessages, { role: "user" as const, content: userMessage }],
+    ...(firstCardInSession
+      ? { maxTokens: 1600, temperature: 0.55 }
+      : {}),
   });
 
   console.log("[FLOW] after OpenAI");
@@ -1087,12 +1212,15 @@ console.log("SYSTEM PROMPT 👉", systemPrompt);
 
   /** Allineato al DB: se l’update contatori fallisce, il client non deve avanzare cardsShown in memoria. */
   let cardsShownForSync = nextCount;
+  let cardCountersUpdateOk = true;
   if (!isGuest && hasCard) {
     const cardUpdate: {
       cards_shown: number;
       last_card_name: string | null;
       funnel_d1_card_count?: number;
       chat_messages_since_last_card?: number;
+      chat_cards_last_utc_day?: string;
+      chat_cards_count_on_last_utc_day?: number;
     } = {
       cards_shown: nextCount,
       last_card_name: cards[0]?.name ?? null,
@@ -1104,6 +1232,14 @@ console.log("SYSTEM PROMPT 👉", systemPrompt);
     if (dbHasChatMessagesSinceLastCardColumn) {
       cardUpdate.chat_messages_since_last_card = 0;
     }
+    if (
+      dbHasChatDailyCardsColumn &&
+      plan === "free" &&
+      (visitDayOffset === 1 || visitDayOffset === 2)
+    ) {
+      cardUpdate.chat_cards_last_utc_day = todayUtc;
+      cardUpdate.chat_cards_count_on_last_utc_day = cardsDrawnTodayUtc + 1;
+    }
     const { error: cardUpErr } = await supabase
       .from("users")
       .update(cardUpdate)
@@ -1112,6 +1248,7 @@ console.log("SYSTEM PROMPT 👉", systemPrompt);
       /** Messaggi già in DB: non 500 (evita doppio invio lato client); contatore da verificare lato ops. */
       console.error("[chat API] ERROR: update card counters after save", cardUpErr);
       cardsShownForSync = prevCount;
+      cardCountersUpdateOk = false;
     }
   } else if (!isGuest && !hasCard && dbHasChatMessagesSinceLastCardColumn) {
     const { error: streakErr } = await supabase
@@ -1151,6 +1288,40 @@ console.log("SYSTEM PROMPT 👉", systemPrompt);
   const syncChatDrawSessionIdFromDb =
     chatSessionId ?? profile.chat_draw_session_id ?? null;
 
+  let syncCardsDrawnTodayUtc = cardsDrawnTodayUtc;
+  if (
+    !isGuest &&
+    dbHasChatDailyCardsColumn &&
+    hasCard &&
+    plan === "free" &&
+    (visitDayOffset === 1 || visitDayOffset === 2)
+  ) {
+    syncCardsDrawnTodayUtc = cardsDrawnTodayUtc + 1;
+  }
+
+  let mergedFunnelD1 = profile.funnel_d1_card_count ?? 0;
+  if (!isGuest && hasCard && isFunnelDay1 && cardCountersUpdateOk) {
+    mergedFunnelD1 = mergedFunnelD1 + 1;
+  }
+
+  let nextMessagePaywall = false;
+  if (!isGuest && plan === "free") {
+    nextMessagePaywall = await computeNextMessagePaywallLocked(
+      supabase,
+      userId,
+      {
+        plan,
+        funnelAnchorDate: funnelAnchor,
+        visitDayOffset,
+        cardsShown: cardsShownForSync,
+        funnelD1CardCount: mergedFunnelD1,
+        freeQuotaSinceIso: dbHasChatFreeQuotaSinceColumn
+          ? freeQuotaSinceIso
+          : null,
+      },
+    );
+  }
+
   return NextResponse.json({
     type: "MESSAGE",
     reply,
@@ -1169,6 +1340,8 @@ console.log("SYSTEM PROMPT 👉", systemPrompt);
             assistantCount: assistantCountBefore + 1,
             userMessagesSinceLastCard: syncUserMessagesSinceLastCard,
             chatDrawSessionIdFromDb: syncChatDrawSessionIdFromDb,
+            cardsDrawnTodayUtc: syncCardsDrawnTodayUtc,
+            nextMessagePaywall,
           },
         }),
   });

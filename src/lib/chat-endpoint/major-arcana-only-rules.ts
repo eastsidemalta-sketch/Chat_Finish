@@ -91,6 +91,8 @@ This app’s deck has ONLY the 22 Major Arcana. There are NO Minor Arcana — in
 
 Interpretation depth (mandatory): give a **full** reading of «${d}», not a headline or one-liner. Cover at least: (1) core symbols and archetype of this Major Arcana; (2) how it speaks to the user’s situation or question; (3) a concrete emotional or practical insight. Aim for at least **two short paragraphs** of continuous prose before any closing question. Do not replace the reading with vague reassurance or only questions.
 
+Forbidden pattern: opening with generic career/life chat or “which area do you want to explore?” **without** first explaining what «${d}» means for this person in this draw.
+
 Forbidden: numbered report sections, fake labels (Significato, Hook, …), markdown report layout — only flowing paragraphs.`,
     it: `---
 BLOCCO CARTA (obbligatorio — questo turno):
@@ -99,6 +101,8 @@ L’UNICA carta pescata è «${d}» (id: ${s}). DEVI interpretare SOLO questa ca
 In questa app esistono SOLO i 22 Arcani Maggiori. NON esistono Arcani Minori — in nessuna lingua. Non nominare semi, carte numerate, figure di corte, né frasi tipo «Tre di Denari», «Three of Pentacles». Se nomini una carta, può essere SOLO «${d}».
 
 Profondità interpretativa (obbligatoria): interpreta «${d}» in modo **completo**, non con una frase sola. Includi almeno: (1) simboli centrali e archetipo di questo Arcano; (2) come si collega a situazione o domanda dell’utente; (3) un insight emotivo o pratico concreto. Almeno **due paragrafi brevi** in prosa fluida prima di una domanda di chiusura. Vietato sostituire la lettura con frasi generiche o solo domande.
+
+Vietato aprire solo con incipit generico su «vita professionale / lavoro / opportunità» o solo con domande di sondaggio («quale aspetto ti interessa?», «su cosa vuoi concentrarti?») **senza** aver prima spiegato il significato di «${d}» in questa lettura.
 
 Vietato: sezioni numerate, rubriche finte, layout tipo report — solo prosa continua.`,
     es: `---
@@ -109,6 +113,8 @@ En esta app hay SOLO 22 Arcanos Mayores. NO hay Arcanos Menores — en ningún i
 
 Profundidad (obligatoria): interpreta «${d}» de forma **completa**, no en una sola línea. Incluye al menos: (1) símbolos centrales y arquetipo de este Arcano; (2) cómo habla a la situación o pregunta de la persona; (3) una idea práctica o emocional concreta. Al menos **dos párrafos breves** en prosa continua antes de una pregunta final. Prohibido sustituir la lectura por frases vagas o solo preguntas.
 
+Prohibido abrir solo con charla genérica (trabajo, carrera) o solo preguntas de sondeo sin explicar antes qué significa «${d}» en esta tirada.
+
 Prohibido: secciones numeradas, etiquetas falsas, informe en markdown — solo prosa fluida.`,
     pt: `---
 CARTA FIXADA (obrigatório — este turno):
@@ -117,6 +123,8 @@ A ÚNICA carta tirada é «${d}» (id: ${s}). DEVES interpretar APENAS esta cart
 Nesta app existem APENAS os 22 Arcanos Maiores. NÃO existem Arcanos Menores — em nenhum idioma. Não nomines naipes, cartas numeradas, figuras, nem frases como «Três de Ouros», «Three of Pentacles». Se nomeares uma carta, só pode ser «${d}».
 
 Profundidade (obrigatório): interpreta «${d}» de forma **completa**, não numa frase só. Inclui pelo menos: (1) símbolos centrais e arquétipo deste Arcano; (2) como fala à situação ou pergunta da pessoa; (3) um insight emocional ou prático concreto. Pelo menos **dois parágrafos curtos** em prosa fluida antes de uma pergunta final. Proibido substituir a leitura por frases vagas ou só perguntas.
+
+Proibido abrir só com perguntas de tema (trabalho, «em que queres focar-te?») sem explicar antes o significado de «${d}» nesta tiragem.
 
 Proibido: secções numeradas, rótulos falsos, relatório em markdown — só prosa contínua.`,
     de: `---
@@ -127,6 +135,8 @@ In dieser App gibt es NUR die 22 Großen Arkana. Es gibt KEINE Kleinen Arkana �
 
 Tiefe (verbindlich): deute «${d}» **vollständig**, nicht in einem Satz. Mindestens: (1) zentrale Symbole und Archetyp dieser Karte; (2) Bezug zur Situation oder Frage der Person; (3) ein konkreter emotionaler oder praktischer Einblick. Mindestens **zwei kurze Absätze** fließender Prosa vor einer Abschlussfrage. Verboten: die Deutung durch vage Trostworte oder nur Fragen zu ersetzen.
 
+Verboten: nur mit generischem Berufs-/Lebens-Setup oder Sondierungsfragen zu beginnen, ohne zuvor «${d}» zu deuten.
+
 Verboten: nummerierte Abschnitte, falsche Rubriken, Markdown-Report — nur fließende Absätze.`,
     fr: `---
 CARTE VERROUILLÉE (obligatoire — ce tour) :
@@ -135,6 +145,8 @@ La SEULE carte tirée est «${d}» (id : ${s}). Vous DEVEZ interpréter UNIQUEME
 Dans cette app il n’y a QUE les 22 Arcanes Majeurs. Il n’y a PAS d’Arcanes Mineurs — dans aucune langue. Ne nommez pas couleurs, cartes numérotées, figures, ni des phrases comme «Trois de Deniers», «Three of Pentacles». Si vous nommez une carte, ce ne peut être que «${d}».
 
 Profondeur (obligatoire) : interprétez «${d}» de façon **complète**, pas en une phrase. Incluez au minimum : (1) symboles centraux et archétype de cet Arcane ; (2) lien avec la situation ou la question de la personne ; (3) une intuition concrète (émotionnelle ou pratique). Au moins **deux courts paragraphes** de prose fluide avant une question finale. Interdit de remplacer la lecture par des formules vagues ou seulement des questions.
+
+Interdit d’ouvrir seulement par des questions de cadrage (travail, « sur quel aspect ? ») sans expliquer d’abord ce que «${d}» signifie ici.
 
 Interdit : sections numérotées, faux intitulés, mise en page type rapport — seulement prose fluide.`,
   };

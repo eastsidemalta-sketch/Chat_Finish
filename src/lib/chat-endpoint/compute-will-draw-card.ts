@@ -5,6 +5,8 @@
  * include anche la classificazione semantica, per confrontare `last_topic` nel DB.
  */
 
+import { FREE_CHAT_MAX_CARDS_PER_DAY_VISIT_1_2 } from "@/lib/chat-endpoint/free-chat-limits";
+
 export function detectTopic(message: string): string | null {
   const t = message.toLowerCase();
   if (/\b(love|amore|romance|amor|relationship|partner|heart|cuore)\b/i.test(t)) {
@@ -60,8 +62,14 @@ export type ChatSyncPayload = {
   assistantCount: number;
   /** Messaggi utente dopo l’ultimo tiro (DB); per allineare typing / `computeWillDrawCard`. */
   userMessagesSinceLastCard: number;
+  /** Carte tirate oggi UTC (free, giorni funnel 1–2); 0 se non applicabile o colonna assente. */
+  cardsDrawnTodayUtc: number;
   /** Valore salvato in `users.chat_draw_session_id` (confronto con sessionStorage). */
   chatDrawSessionIdFromDb: string | null;
+  /**
+   * Se true, il prossimo POST /api/chat tornerà PAYWALL — il client può bloccare l’input prima del redirect.
+   */
+  nextMessagePaywall?: boolean;
 };
 
 /**
@@ -71,7 +79,19 @@ export type ChatSyncPayload = {
 export function userMessageSuggestsSecondSpread(userMessage: string): boolean {
   const t = userMessage.trim();
   if (t.length < 18) return false;
-  return /\b(?:futuro|avvenire|domani|prossim|un[''\u2019]altra|un[''\u2019]altra\s+lettura|nuova\s+fase|salute\s+mentale|benessere\s+mentale|benessere|ansia|stato\s+mentale|cammino|percorso|insight|esplorare|approfondire|concentrarci|voglio\s+vedere|vorrei\s+vedere|nuovo\s+aspetto|altro\s+aspetto|terza\s+carta|altra\s+domanda)\b/i.test(
+  return /\b(?:futuro|avvenire|domani|prossim|un[''\u2019]altra|un[''\u2019]altra\s+lettura|nuova\s+fase|salute\s+mentale|benessere\s+mentale|benessere|ansia|stato\s+mentale|cammino|percorso|insight|esplorare|concentrarci|voglio\s+vedere|vorrei\s+vedere|nuovo\s+aspetto|altro\s+aspetto|terza\s+carta|altra\s+domanda)\b/i.test(
+    t,
+  );
+}
+
+/**
+ * Approfondimento chiaro o cambio tema / focus — momento valido per un nuovo tiro (non solo passato/presente/futuro).
+ * Esclusi messaggi troppo corti o solo conferma.
+ */
+export function userMessageSuggestsDeepeningOrTopicShift(userMessage: string): boolean {
+  const t = userMessage.trim();
+  if (t.length < 18) return false;
+  return /\b(?:approfondire|approfondimento|in\s+profondità|più\s+in\s+profondità|più\s+a\s+fondo|altro\s+aspetto|un\s+altro\s+aspetto|nuovo\s+aspetto|altro\s+angolo|un\s+altro\s+angolo|cambio\s+(?:di\s+)?tema|nuovo\s+tema|altro\s+tema|parliamo\s+d['']altro|parlare\s+d['']altro|parlare\s+di\s+altro|un['']altra\s+cosa|altra\s+domanda|domanda\s+diversa|vorrei\s+andare\s+oltre|voglio\s+andare\s+oltre|passiamo\s+a\s+un\s+altro|non\s+riguarda\s+più|riguarda\s+invece|focalizziamoci\s+su|concentr(?:iamo|iamoci)\s+su\s+un\s+altro|dig\s+deeper|go\s+deeper|deeper\s+dive|another\s+angle|different\s+question|new\s+topic|shift\s+(?:the\s+)?focus|something\s+else|profundizar|profundicemos|outro\s+tema|outro\s+ângulo|aprofundar|outro\s+âmbito|vertiefen|tiefen\s+gehen|anderer\s+aspekt|neues\s+thema|wechsel\w*\s+thema|approfondir|autre\s+sujet|autre\s+angle|un\s+autre\s+regard)\b/i.test(
     t,
   );
 }
@@ -101,6 +121,10 @@ export type WillDrawCardInput = {
    * A soglia → nuovo tiro obbligatorio.
    */
   userMessagesSinceLastCard?: number;
+  /**
+   * Carte già tirate nel giorno UTC corrente (solo free, giorni funnel 1–2; da `users.chat_cards_*`).
+   */
+  cardsDrawnTodayUtc?: number;
 };
 
 /** Massimo messaggi utente consecutivi senza nuova carta dopo un tiro; al successivo si forza il tiro. */
@@ -150,6 +174,7 @@ export function computeWillDrawCard(input: WillDrawCardInput): boolean {
     lastAssistantContent = null,
     forceFirstMessageInNewSession = false,
     userMessagesSinceLastCard = 0,
+    cardsDrawnTodayUtc = 0,
   } = input;
 
   /** Ospite (nessun JWT): mai carte — le tirate sono solo per utenti autenticati. */
@@ -178,13 +203,14 @@ export function computeWillDrawCard(input: WillDrawCardInput): boolean {
       isShortAffirmationForCard(userMessage));
 
   /**
-   * Dopo una o più carte già mostrate (fino a 2): nuova domanda (futuro, salute mentale, ecc.) → tiro con immagine.
+   * Dopo una o più carte già mostrate (fino a 2): nuovo focus (futuro, approfondimento, cambio tema, ecc.) → tiro con immagine.
    * Allineato al limite free 3 carte (`prevCount` 0 = prima carta, 1 = seconda, 2 = terza).
    */
   const secondSpreadExploration =
     prevCount >= 1 &&
     prevCount < 3 &&
-    userMessageSuggestsSecondSpread(userMessage) &&
+    (userMessageSuggestsSecondSpread(userMessage) ||
+      userMessageSuggestsDeepeningOrTopicShift(userMessage)) &&
     !isShortAffirmationForCard(userMessage);
 
   const shouldGenerateCard =
@@ -201,16 +227,26 @@ export function computeWillDrawCard(input: WillDrawCardInput): boolean {
   const mustDraw =
     forceFirstMessageInNewSession || mustDrawFromStreak || shouldGenerateCard;
 
-  /** Solo giorno funnel 0 e meno di 3 carte già mostrate (free + anchor). */
+  /**
+   * Free + anchor: fino a 3 carte totali e finché la visita funnel è < 3 (allineato al gate paywall in route;
+   * prima era solo `visitDayOffset === 0`, così dopo mezzanotte UTC non si poteva più tirare la 2ª/3ª carta).
+   */
   const allowNewCardDraw =
     plan !== "free" ||
     isGuest ||
     !funnelAnchorDate ||
-    (visitDayOffset === 0 && prevCount < 3);
+    (prevCount < 3 && visitDayOffset < 3);
+
+  /** Free giorni 1–2: max `FREE_CHAT_MAX_CARDS_PER_DAY_VISIT_1_2` carte nello stesso giorno UTC. */
+  const dailyCardCapReached =
+    plan === "free" &&
+    (visitDayOffset === 1 || visitDayOffset === 2) &&
+    cardsDrawnTodayUtc >= FREE_CHAT_MAX_CARDS_PER_DAY_VISIT_1_2;
 
   /**
    * `forceFirstMessageInNewSession`: dopo login / nuovo tab, prima carta nel turno corrente.
-   * Streak: dopo al massimo `MAX_USER_MESSAGES_WITHOUT_NEW_CARD` messaggi senza carta, tiro forzato.
+   * Streak: dopo al massimo `MAX_USER_MESSAGES_WITHOUT_NEW_CARD` messaggi utente senza nuova carta,
+   * il messaggio successivo **deve** pescare (obbligo di dialogo breve tra un tiro e l’altro).
    */
-  return mustDraw && allowNewCardDraw;
+  return mustDraw && allowNewCardDraw && !dailyCardCapReached;
 }

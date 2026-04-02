@@ -286,10 +286,10 @@ const CHAT_OAUTH_RESTORE_KEY = "norya_chat_oauth_restore_v1";
 /** Snapshot messaggi prima del redirect al paywall → ripristino con «Indietro» da /paywall. */
 const CHAT_PAYWALL_RESTORE_KEY = "norya_chat_paywall_restore_v1";
 
-/** Redirect a /paywall: non subito così l’utente legge il messaggio ponte (`paywallInline`). */
-const PAYWALL_REDIRECT_MIN_MS = 4250;
-const PAYWALL_REDIRECT_WORD_MS = 320;
-const PAYWALL_REDIRECT_MAX_MS = 18000;
+/** Redirect a /paywall: breve pausa per leggere il messaggio ponte (`paywallInline`). */
+const PAYWALL_REDIRECT_MIN_MS = 1800;
+const PAYWALL_REDIRECT_WORD_MS = 140;
+const PAYWALL_REDIRECT_MAX_MS = 8000;
 
 function computePaywallRedirectDelayMs(bridgeText: string): number {
   const words = bridgeText.trim().split(/\s+/).filter(Boolean).length;
@@ -380,6 +380,13 @@ export default function ChatPage() {
   const resizeScrollRafRef = useRef<number | null>(null);
   const paywallRedirectScheduledRef = useRef(false);
   const firstUserMessageRef = useRef(true);
+  /**
+   * Blocco input solo dopo che è stato aggiunto il messaggio ponte `paywallInline`
+   * (es. «Sento che siamo arrivati…») in risposta `PAYWALL`, subito prima del redirect
+   * a /paywall. Non usare `nextMessagePaywall` qui: l’utente deve poter inviare il
+   * messaggio che scatta davvero il paywall.
+   */
+  const [paywallInputLocked, setPaywallInputLocked] = useState(false);
   const [isReady, setIsReady] = useState(false);
   const [showSoftLogin, setShowSoftLogin] = useState(false);
   const [isLogged, setIsLogged] = useState(false);
@@ -608,6 +615,10 @@ export default function ChatPage() {
 
     return () => subscription.unsubscribe();
   }, []);
+
+  useEffect(() => {
+    if (!isLogged) setPaywallInputLocked(false);
+  }, [isLogged]);
 
   /** Allinea subito `chatSyncRef` al DB quando la sessione è pronta (meno attesa al primo invio). */
   useEffect(() => {
@@ -839,6 +850,7 @@ export default function ChatPage() {
     if (!text || (busy && !force)) return;
     /** Non accetta nuovi messaggi finché non si sceglie lingua o finisce la traduzione. */
     if (suggestedLocale != null || translatingChat) return;
+    if (paywallInputLocked) return;
     languageChoiceDismissedEarlyRef.current = false;
     setMessages((prev) => [
       ...prev,
@@ -975,6 +987,7 @@ export default function ChatPage() {
           lastAssistantContent,
           forceFirstMessageInNewSession,
           userMessagesSinceLastCard: sync?.userMessagesSinceLastCard ?? 0,
+          cardsDrawnTodayUtc: sync?.cardsDrawnTodayUtc ?? 0,
         });
       setTypingWithCardProse(willDrawCard);
       setShowTyping(true);
@@ -1055,7 +1068,23 @@ export default function ChatPage() {
 
         const paywallBridgeText = tChat(apiLocale, "paywallInline");
 
+        /** Prima il messaggio ponte («Sento che…» / `paywallInline`), poi blocco input e redirect. */
         setMessages((prev) => {
+          const last = prev[prev.length - 1];
+          if (
+            last?.role === "ai" &&
+            last.content.trim() === paywallBridgeText.trim()
+          ) {
+            try {
+              sessionStorage.setItem(
+                CHAT_PAYWALL_RESTORE_KEY,
+                JSON.stringify({ messages: prev }),
+              );
+            } catch {
+              /* ignore */
+            }
+            return prev;
+          }
           const next: ChatMessage[] = [
             ...prev,
             {
@@ -1075,6 +1104,7 @@ export default function ChatPage() {
           return next;
         });
 
+        setPaywallInputLocked(true);
         handlePaywallRedirect(paywallBridgeText);
         return;
       }
@@ -1150,6 +1180,7 @@ export default function ChatPage() {
     e.preventDefault();
     if (!input.trim()) return;
     if (suggestedLocale != null || translatingChat) return;
+    if (paywallInputLocked) return;
 
     await sendMessage(input);
   }
@@ -1487,14 +1518,22 @@ export default function ChatPage() {
               placeholder={tChat(uiLocale, "inputPlaceholder")}
               autoComplete="off"
               disabled={
-                busy || !isReady || suggestedLocale != null || translatingChat
+                busy ||
+                !isReady ||
+                suggestedLocale != null ||
+                translatingChat ||
+                paywallInputLocked
               }
               className="min-w-0 flex-1 rounded-xl border border-white/15 bg-neutral-900 px-3 py-2.5 text-sm text-white placeholder:text-neutral-500 disabled:opacity-50"
             />
             <button
               type="submit"
               disabled={
-                busy || !isReady || suggestedLocale != null || translatingChat
+                busy ||
+                !isReady ||
+                suggestedLocale != null ||
+                translatingChat ||
+                paywallInputLocked
               }
               className="shrink-0 rounded-xl bg-white px-4 py-2.5 text-sm font-medium text-neutral-950 disabled:opacity-50"
             >
