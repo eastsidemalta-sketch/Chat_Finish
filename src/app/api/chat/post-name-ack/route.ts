@@ -4,12 +4,19 @@ import type { AppLocale } from "@/lib/i18n/config";
 import { FALLBACK_LOCALE, normalizeLocale } from "@/lib/i18n/config";
 import { buildPostNameAckSystemPrompt } from "@/lib/chat-endpoint/post-name-ack-prompt";
 import { callOpenAIChat } from "@/lib/chat-endpoint/call-openai";
+import {
+  POST_NAME_ACK_MIN_REPLY_CHARS,
+  normalizePostNameAckReply,
+  postNameAckContainsFirstName,
+  postNameAckMisusesClientNameAsThirdParty,
+} from "@/lib/chat-endpoint/sanitize-post-name-ack";
+import { pickPostNameFallback } from "@/lib/i18n/dictionaries";
 
 export const runtime = "nodejs";
 
 const MAX_FIRST_NAME_LEN = 48;
-/** Risposta breve: stesso ordine di grandezza degli esempi di stile. */
-const POST_NAME_ACK_MAX_TOKENS = 400;
+/** Margine per 5–9 frasi / due paragrafi senza tagliare. */
+const POST_NAME_ACK_MAX_TOKENS = 520;
 
 export async function POST(req: Request) {
   let body: unknown;
@@ -33,9 +40,12 @@ export async function POST(req: Request) {
 
   const systemPrompt = buildPostNameAckSystemPrompt(locale);
   const userPromptByLocale: Record<AppLocale, string> = {
-    en: `The user wrote their name. Use ONLY this text as the first name for the first line (with ellipsis): ${raw}`,
-    it: `L'utente ha scritto il nome. Usa SOLO questo testo come nome per la prima riga (con puntini di sospensione): ${raw}`,
-    es: `El usuario escribió su nombre. Usa SOLO este texto como primer nombre para la primera línea (con puntos suspensivos): ${raw}`,
+    en: `Name as typed at first contact (use exactly, at least once to address them): ${raw}. Open toward what they carry in life—never frame "${raw}" as a third party (e.g. "bond with ${raw}" when ${raw} is the person writing). Vocative only.`,
+    it: `Nome come digitato: ${raw}. Apriti verso ciò che vive. Vietato usare «${raw}» come terza persona (es. «legame con ${raw}» se ${raw} è chi scrive). Solo vocativo rivolto a chi scrive. Evita benvenuto/a e simili doppie.`,
+    es: `Nombre exacto: ${raw}. Abre hacia su vida. Prohibido usar «${raw}» como tercero (p. ej. «vínculo con ${raw}» si ${raw} es quien escribe). Solo vocativo.`,
+    pt: `Nome exatamente como digitado: ${raw}. Abre para o que a pessoa vive. Proibido usar «${raw}» como terceiro (ex.: «ligação com ${raw}» se ${raw} é quem escreve). Só vocativo.`,
+    de: `Name genau wie beim ersten Kontakt eingegeben: ${raw}. Öffne zu dem, was die Person trägt. Verboten: „${raw}“ als Dritten zu behandeln (z. B. „Beziehung mit ${raw}“, wenn ${raw} die schreibende Person ist). Nur Anrede.`,
+    fr: `Nom exactement tel que saisi : ${raw}. Ouvre vers ce que la personne vit. Interdit d’utiliser « ${raw} » comme tiers (ex. « lien avec ${raw} » si ${raw} est celui/celle qui écrit). Vocatif uniquement.`,
   };
   const userPrompt = userPromptByLocale[locale] ?? userPromptByLocale.en;
 
@@ -43,11 +53,19 @@ export async function POST(req: Request) {
     systemPrompt,
     messages: [{ role: "user", content: userPrompt }],
     maxTokens: POST_NAME_ACK_MAX_TOKENS,
+    temperature: 0.45,
   });
 
   if (!ai.ok) {
     return NextResponse.json({ error: ai.error }, { status: ai.status });
   }
 
-  return NextResponse.json({ reply: ai.content });
+  const normalized = normalizePostNameAckReply(ai.content);
+  const useModel =
+    normalized.length >= POST_NAME_ACK_MIN_REPLY_CHARS &&
+    postNameAckContainsFirstName(normalized, raw) &&
+    !postNameAckMisusesClientNameAsThirdParty(normalized, raw);
+  const reply = useModel ? normalized : pickPostNameFallback(locale, raw);
+
+  return NextResponse.json({ reply });
 }

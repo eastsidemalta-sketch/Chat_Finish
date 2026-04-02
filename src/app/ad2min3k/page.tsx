@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
@@ -30,10 +29,11 @@ import {
   SimpleBarChart,
   SimpleLineChart,
 } from "./dashboard-components";
+import { ExperimentVariantReport } from "./ExperimentVariantReport";
+import { AdminMfaGate } from "@/components/admin/AdminMfaGate";
+import { AdminSignOutButton } from "@/components/admin/AdminSignOutButton";
 import { LtvDashboard } from "@/components/admin/LtvDashboard";
 import { LtvCharts } from "@/components/admin/LtvCharts";
-
-const ADMIN_EMAILS = ["eastside.malta@gmail.com"];
 
 function stripeYearOptions(): number[] {
   const y = new Date().getFullYear();
@@ -54,9 +54,7 @@ function comparisonPeriodLabel(preset: DatePreset): string {
   return map[preset];
 }
 
-export default function Ad2min3kDashboardPage() {
-  const router = useRouter();
-  const [allowed, setAllowed] = useState(false);
+function Ad2min3kDashboardContent() {
   const [preset, setPreset] = useState<DatePreset>("last7");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -76,19 +74,6 @@ export default function Ad2min3kDashboardPage() {
     () => new Date().getMonth() + 1,
   );
   const [stripeReportCountry, setStripeReportCountry] = useState("");
-
-  useEffect(() => {
-    void (async () => {
-      const { data } = await supabase.auth.getUser();
-      const email = data.user?.email?.trim().toLowerCase() ?? "";
-      const admins = ADMIN_EMAILS.map((e) => e.trim().toLowerCase());
-      if (!email || !admins.includes(email)) {
-        router.replace("/");
-        return;
-      }
-      setAllowed(true);
-    })();
-  }, [router]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -135,12 +120,10 @@ export default function Ad2min3kDashboardPage() {
   }, [preset]);
 
   useEffect(() => {
-    if (!allowed) return;
     void loadData();
-  }, [allowed, loadData]);
+  }, [loadData]);
 
   const loadStripeReport = useCallback(async () => {
-    if (!allowed) return;
     setStripeReportLoading(true);
     setStripeReportError(null);
     try {
@@ -180,7 +163,7 @@ export default function Ad2min3kDashboardPage() {
     } finally {
       setStripeReportLoading(false);
     }
-  }, [allowed, stripeReportYear, stripeReportMonth, stripeReportCountry]);
+  }, [stripeReportYear, stripeReportMonth, stripeReportCountry]);
 
   const downloadStripeExport = useCallback(
     async (format: "csv" | "detailed-csv") => {
@@ -438,29 +421,28 @@ export default function Ad2min3kDashboardPage() {
     ]) as (string | number)[][];
   }, [currentRows]);
 
-  if (!allowed) {
-    return null;
-  }
-
   return (
     <main className="min-h-screen bg-white px-4 py-8 text-black pb-16">
       <div className="mx-auto max-w-6xl space-y-8">
         <header className="space-y-4 border-b border-gray-200 pb-6">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">
-              Analytics Norya
-            </h1>
-            <p className="mt-1 text-sm text-gray-500">
-              Periodo:{" "}
-              {bounds.current.start.toLocaleString("it-IT", {
-                dateStyle: "short",
-              })}{" "}
-              —{" "}
-              {bounds.current.end.toLocaleString("it-IT", {
-                dateStyle: "short",
-                timeStyle: "short",
-              })}
-            </p>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <h1 className="text-2xl font-semibold tracking-tight">
+                Analytics Norya
+              </h1>
+              <p className="mt-1 text-sm text-gray-500">
+                Periodo:{" "}
+                {bounds.current.start.toLocaleString("it-IT", {
+                  dateStyle: "short",
+                })}{" "}
+                —{" "}
+                {bounds.current.end.toLocaleString("it-IT", {
+                  dateStyle: "short",
+                  timeStyle: "short",
+                })}
+              </p>
+            </div>
+            <AdminSignOutButton />
           </div>
           <div>
             <p className="mb-2 text-xs font-medium uppercase text-gray-500">
@@ -705,6 +687,11 @@ export default function Ad2min3kDashboardPage() {
           </>
         ) : null}
 
+        <ExperimentVariantReport
+          fromIso={bounds.current.start.toISOString()}
+          toIso={bounds.current.end.toISOString()}
+        />
+
         <SectionCard title="Stripe Fiscal Report">
           <p className="mb-4 text-sm text-gray-500">
             Ricavi e ordini per paese (EUR, caricati da Stripe, aggregati per{" "}
@@ -824,5 +811,13 @@ export default function Ad2min3kDashboardPage() {
         </div>
       </div>
     </main>
+  );
+}
+
+export default function Ad2min3kDashboardPage() {
+  return (
+    <AdminMfaGate>
+      <Ad2min3kDashboardContent />
+    </AdminMfaGate>
   );
 }

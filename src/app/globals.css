@@ -49,3 +49,24 @@ body {
     transition: none;
   }
 }
+
+/* Chat: puntini che “scorrono” dopo il testo di attesa (max 5). */
+.chat-analyzing-dot {
+  animation: chat-analyzing-dot-wave 1s ease-in-out infinite;
+  opacity: 0.35;
+}
+@keyframes chat-analyzing-dot-wave {
+  0%,
+  100% {
+    opacity: 0.3;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-analyzing-dot {
+    animation: none;
+    opacity: 0.55;
+  }
+}

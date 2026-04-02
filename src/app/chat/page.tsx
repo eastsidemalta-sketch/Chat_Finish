@@ -11,20 +11,59 @@ import {
 } from "react";
 
 import { useLocale } from "@/contexts/locale-context";
-import { FALLBACK_LOCALE } from "@/lib/i18n/config";
+import { browserListsItalian, FALLBACK_LOCALE } from "@/lib/i18n/config";
+import { introWelcomeReplyMatchesLocale } from "@/lib/i18n/intro-welcome-validate";
 import { detectLocaleFromUserText } from "@/lib/i18n/detect-language";
 import {
+  computeWillDrawCard,
+  detectTimeframe,
+  detectTopic,
+  type ChatSyncPayload,
+} from "@/lib/chat-endpoint/compute-will-draw-card";
+import {
+  normalizePostNameAckReply,
+  POST_NAME_ACK_MIN_REPLY_CHARS,
+  postNameAckContainsFirstName,
+  postNameAckMisusesClientNameAsThirdParty,
+} from "@/lib/chat-endpoint/sanitize-post-name-ack";
+import {
+  formatCardDrawnCaption,
+  formatChatFirstNameAck,
   pickPostNameFallback,
   pickSoftLoginCopy,
   tChat,
 } from "@/lib/i18n/dictionaries";
+import type { AppLocale } from "@/lib/i18n/config";
 import { signInWithGoogle, supabase } from "@/lib/supabase/client";
+import {
+  captureAcquisitionFromSearch,
+  getStoredAcquisitionForApi,
+} from "@/lib/tracking";
+
+/** Allineato a POST /api/chat: nuovo valore dopo logout/login → stessa carta può uscire di nuovo. */
+const CHAT_DRAW_SESSION_STORAGE_KEY = "norya_chat_draw_session_id";
+
+function getChatDrawSessionIdForApi(): string | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    let id = sessionStorage.getItem(CHAT_DRAW_SESSION_STORAGE_KEY);
+    if (!id) {
+      id = crypto.randomUUID();
+      sessionStorage.setItem(CHAT_DRAW_SESSION_STORAGE_KEY, id);
+    }
+    return id;
+  } catch {
+    return crypto.randomUUID();
+  }
+}
 
 type Role = "ai" | "user";
 
 type TarotCardInMessage = {
   name: string;
   image: string;
+  /** Nome localizzato allineato all’immagine (da API). */
+  displayName?: string;
 };
 
 type ChatMessage = {
@@ -36,6 +75,16 @@ type ChatMessage = {
 
 function newId(): string {
   return crypto.randomUUID();
+}
+
+/** Allinea al server: niente token “finto” che fa passare richieste come autenticate. */
+function normalizeClientAccessToken(
+  t: string | null | undefined,
+): string | undefined {
+  if (t == null || typeof t !== "string") return undefined;
+  const s = t.trim();
+  if (!s || s === "undefined" || s === "null") return undefined;
+  return s;
 }
 
 function avatarInitialsFromName(name: string | null | undefined): string {
@@ -61,6 +110,7 @@ function AiAvatar() {
         alt=""
         width={36}
         height={36}
+        priority
         className="h-full w-full object-cover"
         sizes="36px"
       />
@@ -100,36 +150,74 @@ function UserAvatar({ imageUrl, name, fallbackLabel }: UserAvatarProps) {
   );
 }
 
+/** Se il testo contiene ancora una riga tipo «Carta estratta: …», la mette prima del resto (sotto la didascalia UI). */
+function reorderContentWithCardLineFirst(content: string): string {
+  const lines = content.split("\n");
+  const idx = lines.findIndex((l) => {
+    const t = l.trim();
+    return (
+      /^\d*\.\s*\*?\*?Carta estratta\*?\*?\s*:/i.test(t) ||
+      /^\d*\.\s*Carta estratta\s*:/i.test(t) ||
+      /^\*?\*?Carta estratta\*?\*?\s*:/i.test(t) ||
+      /^Carta estratta\s*:/i.test(t) ||
+      /^\d*\.\s*\*?\*?Extracted card\*?\*?\s*:/i.test(t) ||
+      /^\*?\*?Extracted card\*?\*?\s*:/i.test(t) ||
+      /^Extracted card\s*:/i.test(t) ||
+      /^\d*\.\s*\*?\*?Carta extra[ií]da\*?\*?\s*:/i.test(t)
+    );
+  });
+  if (idx === -1) return content;
+  const extractLine = lines[idx].trim();
+  const before = lines.slice(0, idx).join("\n").trim();
+  const after = lines.slice(idx + 1).join("\n").trim();
+  return [extractLine, before, after].filter(Boolean).join("\n\n");
+}
+
 function ChatAiMessageRow({
   content,
   cards,
+  locale,
 }: {
   content: string;
   cards?: TarotCardInMessage[];
+  locale: AppLocale;
 }) {
+  const hasCards = (cards?.length ?? 0) > 0;
+  const body = hasCards ? reorderContentWithCardLineFirst(content) : content;
+  const cardCaption =
+    hasCards && cards?.length
+      ? formatCardDrawnCaption(
+          locale,
+          cards.map((c) => c.displayName ?? c.name),
+        )
+      : "";
   return (
     <div className="mr-8 flex items-start justify-start gap-2.5">
       <AiAvatar />
       <div className="min-w-0 max-w-[90%] rounded-2xl bg-neutral-800 px-4 py-3 text-left text-neutral-100 ring-1 ring-white/10">
-        <p className="mx-auto max-w-[520px] whitespace-pre-line text-[15px] leading-relaxed tracking-[0.01em]">
-          {content}
-        </p>
-        {(cards?.length ?? 0) > 0 && (
-          <div style={{ marginTop: "10px", display: "flex", gap: "8px" }}>
-            {(cards ?? []).map((card, index) => (
-              <img
-                key={index}
-                src={card.image}
-                alt={card.name}
-                style={{
-                  width: "120px",
-                  borderRadius: "8px",
-                  objectFit: "cover",
-                }}
-              />
-            ))}
-          </div>
+        {hasCards && (
+          <>
+            {cardCaption ? (
+              <p className="mb-2 text-center text-[15px] font-medium text-neutral-200">
+                {cardCaption}
+              </p>
+            ) : null}
+            <div className="mb-2.5 flex w-full flex-wrap justify-center gap-2">
+              {(cards ?? []).map((card, index) => (
+                <img
+                  key={index}
+                  src={card.image}
+                  alt={card.displayName ?? card.name}
+                  className="max-w-[min(100%,200px)] rounded-lg object-cover"
+                  style={{ width: "120px" }}
+                />
+              ))}
+            </div>
+          </>
         )}
+        <p className="mx-auto max-w-[520px] whitespace-pre-line text-[15px] leading-relaxed tracking-[0.01em]">
+          {body}
+        </p>
       </div>
     </div>
   );
@@ -196,7 +284,7 @@ const GUEST_NAME_OK_SESSION_KEY = "norya_chat_guest_name_ok";
 const CHAT_OAUTH_RESTORE_KEY = "norya_chat_oauth_restore_v1";
 
 export default function ChatPage() {
-  const { locale, setLocale } = useLocale();
+  const { locale, localeReady, setLocale } = useLocale();
   const [userName, setUserName] = useState<string | null>(null);
   const [nameInput, setNameInput] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
@@ -209,6 +297,10 @@ export default function ChatPage() {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [nameStepBusy, setNameStepBusy] = useState(false);
+  /** Benvenuto prima del nome: generato dall’IA; fallback da dizionario se errore. */
+  const [introWelcomeText, setIntroWelcomeText] = useState<string | null>(null);
+  const [introWelcomePending, setIntroWelcomePending] = useState(true);
+  const introWelcomeTextRef = useRef<string | null>(null);
   /** Nome da sessione / primo messaggio (avatar, saluto); separato dal nome salvato in onboarding. */
   const [chatDisplayName, setChatDisplayName] = useState("");
   /** Per iniziali avatar se non c’è ancora un nome “di chat”. */
@@ -216,6 +308,9 @@ export default function ChatPage() {
   const [userImageUrlFromAuth] = useState<string | null>(null);
   const [isTyping, setIsTyping] = useState(false);
   const [showTyping, setShowTyping] = useState(false);
+  /** Messaggio lungo “analizziamo con le carte” solo se questo turno prevede un tiro (loggato). */
+  const [typingWithCardProse, setTypingWithCardProse] = useState(false);
+  const chatSyncRef = useRef<ChatSyncPayload | null>(null);
   const lastMessageRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const messagesContentRef = useRef<HTMLDivElement | null>(null);
@@ -234,11 +329,76 @@ export default function ChatPage() {
   const [chatRestoredFromOAuth, setChatRestoredFromOAuth] = useState(false);
 
   useEffect(() => {
+    introWelcomeTextRef.current = introWelcomeText;
+  }, [introWelcomeText]);
+
+  /** Messaggio di benvenuto (chiedere il nome) generato dall’IA quando l’utente non ha ancora confermato il nome. */
+  useEffect(() => {
+    if (userName !== null || !localeReady) return;
+    let cancelled = false;
+    setIntroWelcomePending(true);
+    void fetch("/api/chat/intro-welcome", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        locale,
+        browserLanguage:
+          typeof navigator !== "undefined" ? navigator.language : undefined,
+      }),
+    })
+      .then(async (res) => {
+        const data = (await res.json()) as { reply?: string };
+        if (cancelled) return;
+        const t = typeof data.reply === "string" ? data.reply.trim() : "";
+        if (t.length >= 24 && introWelcomeReplyMatchesLocale(t, locale)) {
+          setIntroWelcomeText(t);
+        } else {
+          setIntroWelcomeText(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setIntroWelcomeText(null);
+      })
+      .finally(() => {
+        if (!cancelled) setIntroWelcomePending(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [locale, localeReady, userName]);
+
+  /** Allinea il bubble welcome a `locale` (browser/storage) e al testo IA appena disponibile. */
+  useLayoutEffect(() => {
+    if (userName !== null) return;
     setMessages((prev) => {
       if (prev.length !== 1 || prev[0]?.id !== "welcome") return prev;
-      return [{ ...prev[0], content: tChat(locale, "introWelcome") }];
+      return [
+        {
+          ...prev[0],
+          content: introWelcomeText ?? tChat(locale, "introWelcome"),
+        },
+      ];
     });
-  }, [locale]);
+  }, [locale, introWelcomeText, userName]);
+
+  /**
+   * Stato iniziale `messages` usa il fallback EN; dopo `localeReady` allinea il bubble welcome
+   * se l’utente ha già nome salvato (schermata chat principale senza passare dal name step).
+   */
+  useEffect(() => {
+    if (!localeReady || userName === null) return;
+    setMessages((prev) => {
+      const idx = prev.findIndex((m) => m.id === "welcome");
+      if (idx === -1) return prev;
+      const cur = prev[idx]!.content;
+      if (cur === tChat(FALLBACK_LOCALE, "introWelcome") && locale !== FALLBACK_LOCALE) {
+        const next = [...prev];
+        next[idx] = { ...next[idx]!, content: tChat(locale, "introWelcome") };
+        return next;
+      }
+      return prev;
+    });
+  }, [locale, localeReady, userName]);
 
   useEffect(() => {
     const saved = localStorage.getItem("user_name");
@@ -250,6 +410,10 @@ export default function ChatPage() {
     } catch {
       // ignore
     }
+  }, []);
+
+  useEffect(() => {
+    captureAcquisitionFromSearch();
   }, []);
 
   /** Dopo redirect Google: ripristina i messaggi persi al reload (stessa scheda, sessionStorage). */
@@ -318,7 +482,27 @@ export default function ChatPage() {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_OUT") {
+        try {
+          sessionStorage.removeItem(CHAT_DRAW_SESSION_STORAGE_KEY);
+        } catch {
+          /* ignore */
+        }
+        chatSyncRef.current = null;
+      }
+      if (event === "SIGNED_IN" && session) {
+        try {
+          if (!sessionStorage.getItem(CHAT_DRAW_SESSION_STORAGE_KEY)) {
+            sessionStorage.setItem(
+              CHAT_DRAW_SESSION_STORAGE_KEY,
+              crypto.randomUUID(),
+            );
+          }
+        } catch {
+          /* ignore */
+        }
+      }
       void (async () => {
         if (!session?.user) {
           clearAuthDisplay();
@@ -394,14 +578,12 @@ export default function ChatPage() {
     scrollChatToBottom();
   }, [input, userName, scrollChatToBottom]);
 
-  /** Ospite non loggato: dopo l’ultima IA c’è almeno un messaggio utente prima del login soft. */
+  /** Ospite non loggato: mostra il blocco login soft solo dopo che l’IA ha risposto (ultimo messaggio = assistant), così non compare sopra la risposta in arrivo. */
   useEffect(() => {
     if (isLogged || showSoftLogin || chatRestoredFromOAuth) return;
     const last = messages[messages.length - 1];
-    if (
-      messages.length >= 10 &&
-      last?.role === "user"
-    ) {
+    const userMsgCount = messages.filter((m) => m.role === "user").length;
+    if (userMsgCount >= 5 && last?.role === "ai") {
       setShowSoftLogin(true);
     }
   }, [messages, showSoftLogin, isLogged, chatRestoredFromOAuth]);
@@ -410,6 +592,22 @@ export default function ChatPage() {
     if (!showSoftLogin) return "";
     return pickSoftLoginCopy(locale);
   }, [showSoftLogin, locale]);
+
+  /** Primo nome al primo contatto: inviato a /api/chat per evitare che il modello lo usi come terza persona. */
+  const clientFirstNameForApi = useMemo(() => {
+    const raw = userName?.trim();
+    const fromStored = () => {
+      try {
+        return localStorage.getItem("user_name")?.trim() ?? "";
+      } catch {
+        return "";
+      }
+    };
+    const s = raw || fromStored();
+    if (!s) return "";
+    const first = s.split(/\s+/)[0]?.trim() ?? s;
+    return first.length <= 48 ? first : first.slice(0, 48);
+  }, [userName]);
 
   const handlePaywallRedirect = useCallback(() => {
     if (paywallRedirectScheduledRef.current) return;
@@ -433,9 +631,15 @@ export default function ChatPage() {
     const detectedLocale = detectLocaleFromUserText(text);
     const apiLocale = detectedLocale ?? locale;
     if (detectedLocale && detectedLocale !== locale) {
-      queueMicrotask(() => {
-        setLocale(detectedLocale);
-      });
+      const keepItalianUi =
+        detectedLocale === "en" &&
+        locale === "it" &&
+        browserListsItalian();
+      if (!keepItalianUi) {
+        queueMicrotask(() => {
+          setLocale(detectedLocale);
+        });
+      }
     }
     const isFirstMessageName =
       firstUserMessageRef.current &&
@@ -449,41 +653,83 @@ export default function ChatPage() {
     setInput("");
     setBusy(true);
     if (isFirstMessageName) {
+      const firstNameForAck =
+        text.split(/\s+/)[0]?.trim() || text.trim();
       setMessages((prev) => [
         ...prev,
         {
           id: newId(),
           role: "ai" as const,
-          content: `${text.trim()}${tChat(locale, "firstNameAck")}`,
+          content: formatChatFirstNameAck(locale, firstNameForAck),
         },
       ]);
     }
 
     setIsTyping(true);
-    setShowTyping(true);
 
     try {
       let session = (await supabase.auth.getSession()).data.session;
-      let token = session?.access_token;
+      let token = normalizeClientAccessToken(session?.access_token);
       if (!token) {
         await new Promise((r) => setTimeout(r, 400));
         session = (await supabase.auth.getSession()).data.session;
-        token = session?.access_token;
+        token = normalizeClientAccessToken(session?.access_token);
       }
-     if (!token) {
-  console.log("Guest mode");
-}
+      if (!token) {
+        console.log("Guest mode");
+      }
 
       const { data: sessionData } = await supabase.auth.getSession();
-      token = sessionData.session?.access_token;
+      token = normalizeClientAccessToken(sessionData.session?.access_token);
+      const hadAuth = Boolean(token);
 
-      let res = await fetch("/api/chat", {
+      const sync = chatSyncRef.current;
+      const topic = detectTopic(text);
+      const timeframe = detectTimeframe(text);
+      const lastAssistantContent =
+        [...messages]
+          .reverse()
+          .find(
+            (m) =>
+              m.role === "ai" &&
+              typeof m.content === "string" &&
+              m.content.trim().length > 0,
+          )?.content ?? null;
+      const willDrawCard =
+        !!token &&
+        computeWillDrawCard({
+          isGuest: !token,
+          userMessage: text,
+          topic,
+          timeframe,
+          prevCount: sync?.cardsShown ?? 0,
+          plan: sync?.plan ?? "free",
+          funnelAnchorDate: sync?.funnelAnchorDate ?? null,
+          visitDayOffset: sync?.visitDayOffset ?? 0,
+          lastTopic: sync?.lastTopic ?? null,
+          lastTimeframe: sync?.lastTimeframe ?? null,
+          assistantCountBefore: sync?.assistantCount ?? 0,
+          historyLen: sync?.historyLen ?? 0,
+          lastAssistantContent,
+        });
+      setTypingWithCardProse(willDrawCard);
+      setShowTyping(true);
+
+      const res = await fetch("/api/chat", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: token ? `Bearer ${token}` : "",
         },
-        body: JSON.stringify({ message: text, locale: apiLocale }),
+        body: JSON.stringify({
+          message: text,
+          locale: apiLocale,
+          ...getStoredAcquisitionForApi(),
+          ...(clientFirstNameForApi
+            ? { userFirstName: clientFirstNameForApi }
+            : {}),
+          ...(token ? { chatSessionId: getChatDrawSessionIdForApi() } : {}),
+        }),
       });
 
       console.log("[chat] /api/chat response status", res.status);
@@ -493,6 +739,7 @@ export default function ChatPage() {
         reply?: string;
         error?: string;
         cards?: TarotCardInMessage[];
+        chatSync?: ChatSyncPayload;
       };
       try {
         data = (await res.json()) as {
@@ -500,6 +747,7 @@ export default function ChatPage() {
           reply?: string;
           error?: string;
           cards?: TarotCardInMessage[];
+          chatSync?: ChatSyncPayload;
         };
       } catch (e) {
         console.error("[chat] empty or invalid JSON response");
@@ -558,13 +806,17 @@ export default function ChatPage() {
         throw new Error("Invalid response");
       }
 
+      if (data.chatSync) {
+        chatSyncRef.current = data.chatSync;
+      }
+
       setMessages((prev) => [
         ...prev,
         {
           id: newId(),
           role: "ai",
           content: data.reply!.trim(),
-          ...(data.cards && data.cards.length > 0
+          ...(hadAuth && data.cards && data.cards.length > 0
             ? { cards: data.cards }
             : {}),
         },
@@ -583,6 +835,7 @@ export default function ChatPage() {
       setTimeout(() => {
         setShowTyping(false);
         setIsTyping(false);
+        setTypingWithCardProse(false);
       }, 150);
       setBusy(false);
     }
@@ -606,6 +859,8 @@ export default function ChatPage() {
     }
     setGuestWelcomeOk(true);
     const firstName = v.split(/\s+/)[0] ?? v;
+    const welcomeContent =
+      introWelcomeTextRef.current ?? tChat(locale, "introWelcome");
     setNameStepBusy(true);
     let ackText: string;
     try {
@@ -616,17 +871,29 @@ export default function ChatPage() {
       });
       const data = (await res.json()) as { reply?: string };
       const reply = typeof data.reply === "string" ? data.reply.trim() : "";
-      ackText = reply || pickPostNameFallback(locale, firstName);
+      const normalized = reply ? normalizePostNameAckReply(reply) : "";
+      const useModel =
+        normalized.length >= POST_NAME_ACK_MIN_REPLY_CHARS &&
+        postNameAckContainsFirstName(normalized, firstName) &&
+        !postNameAckMisusesClientNameAsThirdParty(normalized, firstName);
+      ackText = useModel
+        ? normalized
+        : pickPostNameFallback(locale, firstName);
     } catch {
       ackText = pickPostNameFallback(locale, firstName);
     } finally {
       setNameStepBusy(false);
     }
-    setMessages((prev) => [
-      ...prev,
-      { id: newId(), role: "user", content: v },
-      { id: newId(), role: "ai", content: ackText },
-    ]);
+    setMessages((prev) => {
+      const withWelcome = prev.map((m) =>
+        m.id === "welcome" ? { ...m, content: welcomeContent } : m,
+      );
+      return [
+        ...withWelcome,
+        { id: newId(), role: "user", content: v },
+        { id: newId(), role: "ai", content: ackText },
+      ];
+    });
     setUserName(v);
   }
 
@@ -646,7 +913,11 @@ export default function ChatPage() {
               <AiAvatar />
               <div className="min-w-0 max-w-[90%] rounded-2xl bg-neutral-800 px-4 py-3 text-left text-neutral-100 ring-1 ring-white/10">
                 <p className="mx-auto max-w-[520px] whitespace-pre-line text-[15px] leading-relaxed tracking-[0.01em]">
-                  {tChat(locale, "introWelcome")}
+                  {introWelcomePending ? (
+                    <span className="text-neutral-400">…</span>
+                  ) : (
+                    introWelcomeText ?? tChat(locale, "introWelcome")
+                  )}
                 </p>
               </div>
             </div>
@@ -709,7 +980,11 @@ export default function ChatPage() {
                   ref={isLast ? lastMessageRef : undefined}
                 >
                   {m.role === "ai" ? (
-                    <ChatAiMessageRow content={m.content} cards={m.cards} />
+                    <ChatAiMessageRow
+                      content={m.content}
+                      cards={m.cards}
+                      locale={locale}
+                    />
                   ) : (
                     <div className="ml-8 flex items-start justify-end gap-2.5">
                       <div className="min-w-0 max-w-[90%] rounded-2xl bg-neutral-200 px-4 py-3 text-left text-sm leading-relaxed text-neutral-900">
@@ -788,10 +1063,42 @@ export default function ChatPage() {
                 aria-live="polite"
                 aria-busy={isTyping}
               >
-                <div className="flex gap-1 px-2 py-2">
-                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-white/40 [animation-delay:0ms]" />
-                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-white/40 [animation-delay:150ms]" />
-                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-white/40 [animation-delay:300ms]" />
+                <div className="mr-8 flex items-start justify-start gap-2.5">
+                  <AiAvatar />
+                  <div className="min-w-0 max-w-[90%] rounded-2xl bg-neutral-800 px-4 py-3 text-left text-neutral-100 ring-1 ring-white/10">
+                    <p className="mx-auto flex max-w-[520px] flex-wrap items-baseline gap-x-1 text-[15px] leading-relaxed tracking-[0.01em]">
+                      {typingWithCardProse ? (
+                        <>
+                          <span>{tChat(locale, "chatAnalyzingWithCards")}</span>
+                          <span
+                            className="inline-flex translate-y-px gap-0.5 pl-0.5"
+                            aria-hidden
+                          >
+                            {[0, 1, 2, 3, 4].map((i) => (
+                              <span
+                                key={i}
+                                className="chat-analyzing-dot h-1.5 w-1.5 shrink-0 rounded-full bg-neutral-400"
+                                style={{ animationDelay: `${i * 0.2}s` }}
+                              />
+                            ))}
+                          </span>
+                        </>
+                      ) : (
+                        <span
+                          className="inline-flex min-h-[1.25rem] items-center gap-0.5"
+                          aria-hidden
+                        >
+                          {[0, 1, 2, 3, 4].map((i) => (
+                            <span
+                              key={i}
+                              className="chat-analyzing-dot h-1.5 w-1.5 shrink-0 rounded-full bg-neutral-400"
+                              style={{ animationDelay: `${i * 0.2}s` }}
+                            />
+                          ))}
+                        </span>
+                      )}
+                    </p>
+                  </div>
                 </div>
               </div>
             )}

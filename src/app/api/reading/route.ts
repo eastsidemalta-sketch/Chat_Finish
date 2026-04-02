@@ -206,6 +206,72 @@ function noryaStylePrefix(style: string): string {
   return BALANCED_STYLE_PREFIX;
 }
 
+/**
+ * L'interfaccia mostra già l'immagine della carta: il testo deve essere solo prosa continua,
+ * senza rubriche tipo report (1. Carta estratta, 2. Significato, Mini consiglio, Hook, ecc.).
+ */
+/** Elenco canonico (spagnolo) per ancorare il modello al mazzo reale dell’app. */
+const MAJOR_ARCANA_NAMES_COMMA = tarotCards
+  .map((c) => c.displayName)
+  .join(", ");
+
+function cardIdentityLockSingleReveal(card: string): string {
+  return `
+CARD IDENTITY (critical — must match the image shown in the UI):
+- This product uses ONLY the 22 Major Arcana listed below. There are NO Minor Arcana in this deck: do NOT name or interpret suits, pip cards (1–10), or court cards — in any language (e.g. no "Three of Cups", "Tre di Coppe", "As de Oros", "Cavaliere di Bastoni", etc.).
+- THIS turn the ONE revealed card is: "${card}". The user sees its image; your interpretation must be anchored ONLY in this archetype.
+- Do NOT name or build the reading around a different Major Arcana (e.g. do not center on "La Luna" or "The Tower" if the revealed card is "${card}").
+- If you name a card explicitly, use "${card}" or a faithful translation of that same Major Arcana only — never another card from the list below as if it were drawn.
+
+Canonical Major Arcana in this app (Spanish names): ${MAJOR_ARCANA_NAMES_COMMA}
+`;
+}
+
+function cardIdentityLockSpread(names: readonly string[]): string {
+  const quoted = names.map((n) => `"${n}"`).join(", ");
+  return `
+CARD IDENTITY (critical — must match the images shown):
+- Major Arcana ONLY; NO Minor Arcana (no suits, no numbered minors, no courts) — in any language.
+- The ONLY cards in this spread are: ${quoted}. Do not name or interpret any other card as if it were part of this draw.
+- Do not swap in a different Major Arcana not in that list.
+
+Canonical deck: ${MAJOR_ARCANA_NAMES_COMMA}
+`;
+}
+
+function cardIdentityLockFollowUp(
+  activeCard: string,
+  previousNames: readonly string[],
+): string {
+  const merged = [...new Set([activeCard, ...previousNames].filter(Boolean))];
+  const quoted = merged.map((n) => `"${n}"`).join(", ");
+  return `
+CARD IDENTITY (critical):
+- Major Arcana only; NO Minor Arcana in this app’s deck (never invent cups/wands/swords/pentacles or Italian/Spanish minor titles).
+- Cards that may be referenced in this thread: ${quoted}. The face-up card for this beat is "${activeCard}" — do not pivot the reply to a different Major Arcana outside this set.
+- Do not introduce a new named card that is not in the list above.
+
+Canonical deck: ${MAJOR_ARCANA_NAMES_COMMA}
+`;
+}
+
+function cardIdentityLockAnticipation(card: string): string {
+  return `
+CARD IDENTITY: Hint only at "${card}". Do not name any other Major Arcana or any Minor Arcana.
+`;
+}
+
+const READING_PROSE_FORMAT_BLOCK = `
+FORMATTING (non-negotiable):
+- Continuous prose in natural paragraphs only. No structured report, outline, or numbered “lesson plan” sections.
+- FORBIDDEN: any labels or headings such as: "1." / "2." / "3." … paired with section titles; markdown **bold** used as block titles; lines like "Carta estratta:", "Carta:", "Extracted card:", "Significato:", "Meaning:", "Collegamento alla vita", "Link to your life", "Mini consiglio", "Practical tip", "Hook", or the same ideas in Italian, Spanish, or English.
+- Do NOT repeat the card name as a standalone inventory line (e.g. "Carta estratta: The Devil") — the **client UI already shows the card image**; your reply must not duplicate that as a labeled line.
+- Do NOT prefix a paragraph with "**Significato**:" or "**Meaning**:" — start directly with the substance (e.g. "La Torre señala…" / "The Tower suggests…").
+- Weave the card name into normal sentences when needed; never as a bold rubric heading alone.
+- No bullet lists whose bullets are category labels; integrate insight into flowing text. End with ONE open question in the same prose style, not under a "Hook" heading.
+
+`;
+
 function drawRandomCards(count: number) {
   const deck = [...tarotCards];
 
@@ -255,6 +321,9 @@ Style:
 
 End with ONE deep question.
 
+${cardIdentityLockSpread(cards.map((c) => c.name))}
+
+${READING_PROSE_FORMAT_BLOCK}
 Always write in Spanish.`;
 }
 
@@ -263,6 +332,8 @@ function buildInitialReadingSystemPrompt(card: string): string {
   return `You are Norya, a calm and intuitive tarot reader.
 
 The revealed card for this turn is: "${card}".
+
+${cardIdentityLockSingleReveal(card)}
 
 Your reply must be specific to THIS card — not a generic tarot answer. Ground your interpretation in the traditional symbolism, mood, and imagery associated with "${card}". Let that symbolism shape your metaphors, emphasis, and emotional color. Do not treat every card like La Luna or like any single archetype.
 
@@ -292,6 +363,7 @@ Conversation voice (onboarding already happened):
 - Vary openings; immersive starts such as: "Siento que...", "Lo que me compartes...", "Percibo que..." — naturally, not as a checklist.
 - "Querida" only rarely when it truly fits.
 
+${READING_PROSE_FORMAT_BLOCK}
 Always write your reply in Spanish.`;
 }
 
@@ -299,6 +371,7 @@ Always write your reply in Spanish.`;
 function buildFollowUpSystemPrompt(
   card: string,
   hasPreviousCards = false,
+  previousCardNames: readonly string[] = [],
 ): string {
   const memoryNote = hasPreviousCards
     ? `
@@ -308,6 +381,8 @@ The reading is evolving: this conversation has continuity. Earlier cards listed 
 
   return `You are Norya, a calm and intuitive tarot reader.
 ${memoryNote}
+
+${cardIdentityLockFollowUp(card, previousCardNames)}
 
 The reading is anchored in the card already on the table: "${card}". Let the symbolic themes of "${card}" (not a generic moon/uncertainty script) quietly inform your tone and word choice — you need not name the card every time; only when it truly helps this turn.
 
@@ -327,6 +402,7 @@ Conversation voice (follow-up only):
 - Never start with "Hola". Do not open every reply with the user's name.
 - Vary openings; avoid repetitive chatbot patterns.
 
+${READING_PROSE_FORMAT_BLOCK}
 Always write your reply in Spanish.`;
 }
 
@@ -338,6 +414,9 @@ The active card in the reading so far is "${card}". Let a hint of its emotional 
 
 Task: 2–4 short sentences that suggest a deeper layer is ready to show itself — mystery, not explanation. Do NOT resolve the situation, predict outcomes, or offer closure. Do NOT say a new card will appear. Do NOT use "Hola". No numbered lists.
 
+${cardIdentityLockAnticipation(card)}
+
+${READING_PROSE_FORMAT_BLOCK}
 Tone: warm, slightly mysterious, calm — never dramatic.`;
 }
 
@@ -439,16 +518,22 @@ ${userQuestion.trim()}`
         ? `The seeker's name: ${userName.trim() || "(not provided)"}.
 Ongoing reading. Active revealed card: ${card}.
 ${previousCards.length > 0 ? `\nPrevious cards in the reading: ${historyText}\n` : ""}
+Do not name Minor Arcana or introduce a Major Arcana not already in this thread.
+
 User message:
 ${userQuestion.trim()}`
         : spreadCards.length > 0
           ? `The seeker's name: ${userName.trim() || "(not provided)"}.
 Spread: ${spreadText}
 
+Only these Major Arcana images are shown in the UI — do not name or invent any Minor Arcana or any other card.
+
 User message:
 ${userQuestion.trim()}`
           : `The seeker's name: ${userName.trim() || "(not provided)"}.
 Revealed card to interpret in depth: ${card}.
+
+The UI shows only this Major Arcana image — do not name any Minor Arcana or a different Major Arcana than "${card}".
 
 User message:
 ${userQuestion.trim()}`;
@@ -461,6 +546,7 @@ ${userQuestion.trim()}`;
       systemPrompt = buildFollowUpSystemPrompt(
         card,
         previousCards.length > 0,
+        previousCards.map((c) => c.name),
       );
     } else if (spreadCards.length > 0) {
       systemPrompt = buildSpreadSystemPrompt(spreadCards);

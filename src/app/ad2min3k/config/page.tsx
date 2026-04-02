@@ -1,11 +1,10 @@
 "use client";
 
 import { useEffect, useState, type CSSProperties } from "react";
-import { useRouter } from "next/navigation";
 
+import { AdminMfaGate } from "@/components/admin/AdminMfaGate";
+import { AdminSignOutButton } from "@/components/admin/AdminSignOutButton";
 import { supabase } from "@/lib/supabase/client";
-
-const ADMIN_EMAILS = ["eastside.malta@gmail.com"];
 
 const cardStyle: CSSProperties = {
   border: "1px solid #e5e7eb",
@@ -29,9 +28,7 @@ type ConfigResponse = {
   google_ads_id?: string;
 };
 
-export default function AdminConfigPage() {
-  const router = useRouter();
-  const [allowed, setAllowed] = useState(false);
+function AdminConfigContent() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,21 +38,6 @@ export default function AdminConfigPage() {
   const [googleAdsId, setGoogleAdsId] = useState("");
 
   useEffect(() => {
-    void (async () => {
-      const { data } = await supabase.auth.getUser();
-      const email = data.user?.email?.trim().toLowerCase() ?? "";
-      const admins = ADMIN_EMAILS.map((e) => e.trim().toLowerCase());
-      if (!email || !admins.includes(email)) {
-        router.replace("/");
-        return;
-      }
-      setAllowed(true);
-    })();
-  }, [router]);
-
-  useEffect(() => {
-    if (!allowed) return;
-
     let cancelled = false;
 
     void (async () => {
@@ -89,7 +71,7 @@ export default function AdminConfigPage() {
     return () => {
       cancelled = true;
     };
-  }, [allowed]);
+  }, []);
 
   async function handleSave() {
     setSaving(true);
@@ -123,14 +105,13 @@ export default function AdminConfigPage() {
     }
   }
 
-  if (!allowed) {
-    return null;
-  }
-
   return (
     <main className="min-h-screen bg-white px-4 py-8 text-black">
       <div className="mx-auto max-w-lg">
-        <h1 className="mb-6 text-xl font-semibold">Pixel &amp; ads config</h1>
+        <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <h1 className="text-xl font-semibold">Pixel &amp; ads config</h1>
+          <AdminSignOutButton />
+        </div>
 
         {loading ? (
           <p className="text-sm text-gray-500">Loading…</p>
@@ -181,5 +162,13 @@ export default function AdminConfigPage() {
         )}
       </div>
     </main>
+  );
+}
+
+export default function AdminConfigPage() {
+  return (
+    <AdminMfaGate>
+      <AdminConfigContent />
+    </AdminMfaGate>
   );
 }

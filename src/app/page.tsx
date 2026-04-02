@@ -10,6 +10,7 @@ import {
   supabase,
 } from "@/lib/supabase/client";
 import {
+  captureAcquisitionFromSearch,
   captureUtmFromSearch,
   trackCompleteRegistrationOnce,
 } from "@/lib/tracking";
@@ -18,6 +19,7 @@ import { tHome } from "@/lib/i18n/dictionaries";
 
 export default function Home() {
   const { locale } = useLocale();
+  const [chatHref, setChatHref] = useState("/chat");
   const [checkingSession, setCheckingSession] = useState(true);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [emailExpanded, setEmailExpanded] = useState(false);
@@ -25,6 +27,9 @@ export default function Home() {
 
   useEffect(() => {
     captureUtmFromSearch();
+    captureAcquisitionFromSearch();
+    const q = typeof window !== "undefined" ? window.location.search : "";
+    setChatHref(q ? `/chat${q}` : "/chat");
   }, []);
 
   useEffect(() => {
@@ -101,7 +106,7 @@ export default function Home() {
 
           <div className="flex flex-col items-center gap-2">
             <Link
-              href="/chat"
+              href={chatHref}
               className="rounded-full bg-neutral-800 px-8 py-3.5 text-base font-semibold text-white shadow-lg"
             >
               {tHome(locale, "ctaPrimary")}

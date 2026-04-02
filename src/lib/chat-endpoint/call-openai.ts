@@ -6,6 +6,8 @@ export async function callOpenAIChat(params: {
   systemPrompt: string;
   messages: OpenAIChatMessage[];
   maxTokens?: number;
+  /** Default 0.75. Lower for stricter instruction-following (e.g. post-name ack). */
+  temperature?: number;
 }): Promise<{ ok: true; content: string } | { ok: false; status: number; error: string }> {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) {
@@ -32,7 +34,7 @@ export async function callOpenAIChat(params: {
         })),
       ],
       max_tokens: params.maxTokens ?? 1200,
-      temperature: 0.75,
+      temperature: params.temperature ?? 0.75,
     }),
   });
 

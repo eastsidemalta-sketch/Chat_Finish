@@ -12,7 +12,12 @@ import {
 } from "react";
 
 import { useLocale } from "@/contexts/locale-context";
-import { pickSoftLoginCopy, tChat } from "@/lib/i18n/dictionaries";
+import {
+  pickReadingReturnWelcome,
+  pickSoftLoginCopy,
+  readStoredLocaleSync,
+  tChat,
+} from "@/lib/i18n/dictionaries";
 import { tarotCards, type TarotCard } from "@/lib/tarotCards";
 import { NORYA_USER_NAME_KEY } from "@/lib/readingsStorage";
 // Local mock history (disabled; Supabase is the source of truth):
@@ -149,13 +154,6 @@ const NAME_CONFIRMATIONS = [
   "Antes de seguir… {{name}}, ¿es este el nombre que sientes como tuyo aquí?",
 ] as const;
 
-const RETURN_MESSAGES = [
-  "Me alegra que hayas vuelto… ¿qué quieres explorar hoy?",
-  "Siento que hay algo que te ha traído aquí de nuevo… ¿qué quieres comprender?",
-  "Hay algo que quiere mostrarse hoy… ¿sobre qué quieres mirar?",
-  "Vuelves con algo dentro… ¿qué quieres traer a la luz ahora?",
-] as const;
-
 function pickRandom<T>(items: readonly T[]): T {
   return items[Math.floor(Math.random() * items.length)]!;
 }
@@ -289,6 +287,17 @@ const SOFT_BRIDGE_VARIATIONS = [
   "Aquí va lo que esta carta susurra, sin prisa...",
 ] as const;
 
+/** Due ponti testuali tra rivelazione carta e interpretazione (solo testo, senza seconda immagine). */
+function pickTwoSoftBridges(): [string, string] {
+  const a = pickRandom(SOFT_BRIDGE_VARIATIONS);
+  const rest = SOFT_BRIDGE_VARIATIONS.filter((x) => x !== a);
+  const b = pickRandom(rest.length > 0 ? rest : SOFT_BRIDGE_VARIATIONS);
+  return [a, b];
+}
+
+/** Pausa tra il primo e il secondo “ponte” testuale prima dell’interpretazione. */
+const PAUSE_BETWEEN_SOFT_BRIDGES_MS = 2000;
+
 /** Palabras señal (español) para puntuar momento emocional fuerte. */
 const EMOTIONAL_SIGNAL_WORDS = [
   "duda",
@@ -382,6 +391,7 @@ function markMessagesAsHistory<T extends ChatMessage>(msgs: T[]): T[] {
   return msgs.map((m) => ({ ...m, isHistory: true }));
 }
 
+
 /** Iniciales para avatar; sin nombre → "?". */
 function avatarInitialsFromName(name: string | null | undefined): string {
   const s = name?.trim();
@@ -462,34 +472,34 @@ function ReadingAiMessageRow({ m, onUpsellClick }: ReadingAiMessageRowProps) {
     }
   }, [m.behaviorUpsell]);
 
-  const bubbleInner = (
-    <>
-      {m.cardImageSrc ? (
-        <div className="mb-3 flex justify-center">
-          <img
-            src={m.cardImageSrc}
-            alt={m.cardImageAlt ?? ""}
-            className="h-auto w-28 rounded-xl shadow-md"
-          />
-        </div>
-      ) : null}
-      <p
-        className={`mx-auto max-w-[520px] whitespace-pre-line leading-relaxed tracking-[0.01em] ${
-          m.isInterpretation ? "text-[16px]" : "text-[15px]"
-        }`}
-      >
-        {m.content}
-      </p>
-    </>
+  const textBlock = (
+    <p
+      className={`mx-auto max-w-[520px] whitespace-pre-line leading-relaxed tracking-[0.01em] ${
+        m.isInterpretation ? "text-[16px]" : "text-[15px]"
+      }`}
+    >
+      {m.content}
+    </p>
   );
+
+  const cardImageEl = m.cardImageSrc ? (
+    <div className="flex justify-center">
+      <img
+        src={m.cardImageSrc}
+        alt={m.cardImageAlt ?? ""}
+        className="h-auto w-28 rounded-xl shadow-md"
+      />
+    </div>
+  ) : null;
 
   if (m.behaviorUpsell) {
     return (
       <div className="mr-8 flex items-start justify-start gap-2.5">
         <AiAvatar />
         <div className="flex min-w-0 max-w-[90%] flex-col items-center gap-3">
+          {cardImageEl}
           <div className="w-full rounded-2xl bg-neutral-800 px-4 py-3 text-left text-neutral-100 ring-1 ring-white/10">
-            {bubbleInner}
+            {textBlock}
           </div>
           {showCTA ? (
             <button
@@ -508,8 +518,11 @@ function ReadingAiMessageRow({ m, onUpsellClick }: ReadingAiMessageRowProps) {
   return (
     <div className="mr-8 flex items-start justify-start gap-2.5">
       <AiAvatar />
-      <div className="min-w-0 max-w-[90%] rounded-2xl bg-neutral-800 px-4 py-3 text-left text-neutral-100 ring-1 ring-white/10">
-        {bubbleInner}
+      <div className="flex min-w-0 max-w-[90%] flex-col gap-2">
+        {cardImageEl}
+        <div className="w-full rounded-2xl bg-neutral-800 px-4 py-3 text-left text-neutral-100 ring-1 ring-white/10">
+          {textBlock}
+        </div>
       </div>
     </div>
   );
@@ -847,7 +860,7 @@ export default function ReadingPage() {
               {
                 id: newId(),
                 role: "ai",
-                content: pickRandom(RETURN_MESSAGES),
+                content: pickReadingReturnWelcome(readStoredLocaleSync()),
               },
             ]);
           }
@@ -864,7 +877,7 @@ export default function ReadingPage() {
               {
                 id: newId(),
                 role: "ai",
-                content: pickRandom(RETURN_MESSAGES),
+                content: pickReadingReturnWelcome(readStoredLocaleSync()),
               },
             ]);
           }
@@ -910,7 +923,7 @@ export default function ReadingPage() {
     const emotionalAck = pickRandom(EMOTIONAL_ACK_VARIATIONS);
     const focusInvite = pickRandom(FOCUS_INVITATION_VARIATIONS);
     const cardReveal = pickRandom(cardRevealVariationsFor(drawnCard.displayName));
-    const softBridge = pickRandom(SOFT_BRIDGE_VARIATIONS);
+    const [softBridgeA, softBridgeB] = pickTwoSoftBridges();
 
     const loadingId = newId();
     const typingIds = {
@@ -919,6 +932,7 @@ export default function ReadingPage() {
       t3: newId(),
       t4: newId(),
       t5: newId(),
+      t5b: newId(),
       t6: newId(),
     };
 
@@ -1050,10 +1064,30 @@ export default function ReadingPage() {
     setTimeout(() => {
       setMessages((prev) => {
         const rest = prev.filter((m) => m.id !== typingIds.t5);
-        return [...rest, { id: newId(), role: "ai", content: softBridge }];
+        return [...rest, { id: newId(), role: "ai", content: softBridgeA }];
       });
     }, t);
     t += pause5;
+
+    setTimeout(() => {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: typingIds.t5b,
+          role: "ai",
+          content: TYPING.escribiendo,
+          isTyping: true,
+        },
+      ]);
+    }, t);
+    t += dur5;
+    setTimeout(() => {
+      setMessages((prev) => {
+        const rest = prev.filter((m) => m.id !== typingIds.t5b);
+        return [...rest, { id: newId(), role: "ai", content: softBridgeB }];
+      });
+    }, t);
+    t += PAUSE_BETWEEN_SOFT_BRIDGES_MS;
 
     setTimeout(() => {
       setMessages((prev) => [
@@ -1189,7 +1223,7 @@ export default function ReadingPage() {
     const emotionalAck = pickRandom(EMOTIONAL_ACK_VARIATIONS);
     const focusInvite = pickRandom(FOCUS_INVITATION_VARIATIONS);
     const cardReveal = pickRandom(cardRevealVariationsFor(drawnCard.displayName));
-    const softBridge = pickRandom(SOFT_BRIDGE_VARIATIONS);
+    const [softBridgeA, softBridgeB] = pickTwoSoftBridges();
 
     const loadingId = newId();
     const typingIds = {
@@ -1198,6 +1232,7 @@ export default function ReadingPage() {
       t3: newId(),
       t4: newId(),
       t5: newId(),
+      t5b: newId(),
       t6: newId(),
     };
 
@@ -1326,10 +1361,30 @@ export default function ReadingPage() {
     setTimeout(() => {
       setMessages((prev) => {
         const rest = prev.filter((m) => m.id !== typingIds.t5);
-        return [...rest, { id: newId(), role: "ai", content: softBridge }];
+        return [...rest, { id: newId(), role: "ai", content: softBridgeA }];
       });
     }, t);
     t += pause5;
+
+    setTimeout(() => {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: typingIds.t5b,
+          role: "ai",
+          content: TYPING.escribiendo,
+          isTyping: true,
+        },
+      ]);
+    }, t);
+    t += dur5;
+    setTimeout(() => {
+      setMessages((prev) => {
+        const rest = prev.filter((m) => m.id !== typingIds.t5b);
+        return [...rest, { id: newId(), role: "ai", content: softBridgeB }];
+      });
+    }, t);
+    t += PAUSE_BETWEEN_SOFT_BRIDGES_MS;
 
     setTimeout(() => {
       setMessages((prev) => [
@@ -1715,7 +1770,7 @@ export default function ReadingPage() {
               {
                 id: newId(),
                 role: "ai",
-                content: pickRandom(RETURN_MESSAGES),
+                content: pickReadingReturnWelcome(locale),
               },
             ];
           });
@@ -1762,7 +1817,7 @@ export default function ReadingPage() {
               {
                 id: newId(),
                 role: "ai",
-                content: pickRandom(RETURN_MESSAGES),
+                content: pickReadingReturnWelcome(locale),
               },
             ];
           });

@@ -3,9 +3,14 @@
  * UTM key must match product: localStorage("norya_utm_source").
  */
 
+import { normalizeVariantType } from "@/lib/experiments/assignVariant";
 import { supabase } from "@/lib/supabase/client";
 
 export const NORYA_UTM_SOURCE_KEY = "norya_utm_source";
+
+export const NORYA_SOURCE_ID_KEY = "norya_source_id";
+export const NORYA_COUNTRY_ID_KEY = "norya_country_id";
+export const NORYA_VARIANT_TYPE_KEY = "norya_variant_type";
 
 const REG_TRACKED_PREFIX = "norya_complete_registration_";
 
@@ -62,6 +67,55 @@ export function captureUtmFromSearch(): void {
     }
   } catch {
     /* private mode */
+  }
+}
+
+/**
+ * Legge source_id, country_id, variant_type (o funnel) dalla query e li salva in localStorage.
+ * First-touch sul profilo avviene lato API al primo messaggio autenticato.
+ */
+export function captureAcquisitionFromSearch(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const sid = params.get("source_id")?.trim();
+    const cid = params.get("country_id")?.trim();
+    const vtRaw =
+      params.get("variant_type")?.trim() ||
+      params.get("funnel")?.trim();
+    if (sid) localStorage.setItem(NORYA_SOURCE_ID_KEY, sid);
+    if (cid) localStorage.setItem(NORYA_COUNTRY_ID_KEY, cid);
+    if (vtRaw) {
+      localStorage.setItem(
+        NORYA_VARIANT_TYPE_KEY,
+        normalizeVariantType(vtRaw),
+      );
+    }
+  } catch {
+    /* private mode */
+  }
+}
+
+export type AcquisitionPayload = {
+  source_id?: string;
+  country_id?: string;
+  variant_type?: string;
+};
+
+/** Valori da inviare nel body di /api/chat (merge con profilo server-side). */
+export function getStoredAcquisitionForApi(): AcquisitionPayload {
+  if (typeof window === "undefined") return {};
+  try {
+    const source_id = localStorage.getItem(NORYA_SOURCE_ID_KEY)?.trim();
+    const country_id = localStorage.getItem(NORYA_COUNTRY_ID_KEY)?.trim();
+    const variantRaw = localStorage.getItem(NORYA_VARIANT_TYPE_KEY)?.trim();
+    const out: AcquisitionPayload = {};
+    if (source_id) out.source_id = source_id;
+    if (country_id) out.country_id = country_id;
+    if (variantRaw) out.variant_type = normalizeVariantType(variantRaw);
+    return out;
+  } catch {
+    return {};
   }
 }
 
