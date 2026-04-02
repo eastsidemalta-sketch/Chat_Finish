@@ -1,6 +1,96 @@
 import type { AppLocale } from "./config";
 
 /**
+ * Quando il testo è “rilevante” per considerare un cambio lingua (UI + richiesta API):
+ * - Interiezioni / conferme da una sola parola (yes, hola, ok, …) → mai switch.
+ * - Frasi troppo corte o senza abbastanza contenuto → mai switch.
+ * - Altrimenti si applicano le regex sotto (punteggio, pareggi).
+ */
+const MIN_CHARS_FOR_SHORT_MESSAGE = 22;
+const MIN_WORDS_FOR_SUBSTANTIVE = 3;
+const MIN_CHARS_WITH_ENOUGH_WORDS = 10;
+
+/** Una sola parola (normalizzata) che non basta mai a voler cambiare lingua. */
+const TRIVIAL_SINGLE_WORDS = new Set([
+  "yes",
+  "no",
+  "ok",
+  "okay",
+  "yep",
+  "nope",
+  "hola",
+  "hi",
+  "hey",
+  "hello",
+  "ciao",
+  "bye",
+  "thanks",
+  "thx",
+  "please",
+  "sí",
+  "si",
+  "gracias",
+  "merci",
+  "danke",
+  "hallo",
+  "salut",
+  "coucou",
+  "obrigado",
+  "obrigada",
+  "vale",
+  "bueno",
+  "claro",
+  "oui",
+  "non",
+  "ja",
+  "nein",
+]);
+
+/** Frasi intere ancora troppo ambigue / da saluto (non contenuto). */
+const TRIVIAL_PHRASES = new Set([
+  "thank you",
+  "thank u",
+  "hi there",
+  "hey there",
+  "ok thanks",
+  "yes thanks",
+  "no thanks",
+  "you're welcome",
+  "youre welcome",
+  "de nada",
+  "por favor",
+  "per favore",
+]);
+
+function stripTrailingPunctuation(word: string): string {
+  return word.replace(/[!?.…,:;]+$/gu, "").trim();
+}
+
+function isTrivialForLanguageSwitch(t: string): boolean {
+  const lower = t.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!lower) return true;
+  if (TRIVIAL_PHRASES.has(lower)) return true;
+  const words = lower.split(" ").filter(Boolean);
+  if (words.length === 1) {
+    const w = stripTrailingPunctuation(words[0]!);
+    return TRIVIAL_SINGLE_WORDS.has(w);
+  }
+  return false;
+}
+
+/** Contenuto minimo: no switch su “yes”, “hola”, o due parole corte casuali. */
+function isSubstantiveEnoughForLanguageSwitch(t: string): boolean {
+  const trimmed = t.trim();
+  if (trimmed.length < MIN_CHARS_WITH_ENOUGH_WORDS) return false;
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  if (words.length >= MIN_WORDS_FOR_SUBSTANTIVE && trimmed.length >= MIN_CHARS_WITH_ENOUGH_WORDS) {
+    return true;
+  }
+  if (trimmed.length >= MIN_CHARS_FOR_SHORT_MESSAGE) return true;
+  return false;
+}
+
+/**
  * Segnali leggeri per override lingua (no dipendenze esterne).
  *
  * Italiano: articoli / pronomi / congiunzioni molto frequenti (la, le, se, me…)
@@ -21,11 +111,12 @@ const PATTERNS: Record<AppLocale, RegExp> = {
 
 /**
  * Stima lingua dal testo (override “intelligente” leggero, senza dipendenze).
- * Ritorna null se troppo corto o ambiguo.
+ * Ritorna null se troppo corto, non rilevante, solo interiezione, o ambiguo.
  */
 export function detectLocaleFromUserText(text: string): AppLocale | null {
   const t = text.trim();
-  if (t.length < 12) return null;
+  if (isTrivialForLanguageSwitch(t)) return null;
+  if (!isSubstantiveEnoughForLanguageSwitch(t)) return null;
 
   const scores: Record<AppLocale, number> = {
     en: 0,
