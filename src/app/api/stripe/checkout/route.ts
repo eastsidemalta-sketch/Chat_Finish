@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import Stripe from "stripe";
+import { createClient } from "@supabase/supabase-js";
 
 export async function POST(request: Request) {
   try {
@@ -20,6 +21,19 @@ export async function POST(request: Request) {
 
     if (!priceId) {
       return NextResponse.json({ error: "priceId is required" }, { status: 400 });
+    }
+
+    // Ricava user_id da Bearer token per passarlo ai metadata Stripe
+    let supabaseUserId: string | null = null;
+    const authHeader = request.headers.get("authorization");
+    const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+    if (token) {
+      const supabase = createClient(
+        process.env.NEXT_PUBLIC_SUPABASE_URL!,
+        process.env.SUPABASE_SERVICE_ROLE_KEY!,
+      );
+      const { data } = await supabase.auth.getUser(token);
+      supabaseUserId = data.user?.id ?? null;
     }
 
     const stripe = new Stripe(secret);
@@ -52,6 +66,7 @@ export async function POST(request: Request) {
       cancel_url: `${origin}/paywall`,
       subscription_data: {
         trial_period_days: 3,
+        ...(supabaseUserId ? { metadata: { supabase_user_id: supabaseUserId } } : {}),
       },
     });
 

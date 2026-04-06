@@ -13,9 +13,14 @@ const PRICE_VISION_PROFUNDA =
 
 async function startStripeCheckout(userId: string, priceId: string) {
   trackCheckoutStarted(userId);
+  const { data: { session } } = await supabase.auth.getSession();
+  const token = session?.access_token ?? null;
   const res = await fetch("/api/stripe/checkout", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
     body: JSON.stringify({ priceId }),
   });
   const data = (await res.json()) as { url?: string; error?: string };

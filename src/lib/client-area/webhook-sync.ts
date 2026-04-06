@@ -33,14 +33,27 @@ function planFromSubscription(sub: Stripe.Subscription): "basic" | "premium" | "
   return "basic";
 }
 
+async function resolveUserIdForSubscription(
+  sub: Stripe.Subscription,
+): Promise<string | null> {
+  // Percorso veloce: user_id nei metadata della subscription
+  const metaId = sub.metadata?.supabase_user_id;
+  if (typeof metaId === "string" && metaId.trim()) return metaId.trim();
+
+  // Fallback: ricerca per email del customer Stripe
+  const customerId =
+    typeof sub.customer === "string" ? sub.customer : sub.customer.id;
+  const email = await resolveCustomerEmail(customerId);
+  if (!email) return null;
+  return findUserIdByEmail(email);
+}
+
 export async function syncSubscriptionToBillingTable(
   sub: Stripe.Subscription,
 ): Promise<void> {
   const customerId =
     typeof sub.customer === "string" ? sub.customer : sub.customer.id;
-  const email = await resolveCustomerEmail(customerId);
-  if (!email) return;
-  const userId = await findUserIdByEmail(email);
+  const userId = await resolveUserIdForSubscription(sub);
   if (!userId) return;
 
   const supabase = getClientAreaSupabaseAdmin();
