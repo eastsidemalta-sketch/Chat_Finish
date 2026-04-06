@@ -38,6 +38,7 @@ import { signInWithGoogle, supabase } from "@/lib/supabase/client";
 import {
   captureAcquisitionFromSearch,
   getStoredAcquisitionForApi,
+  trackPurchase,
 } from "@/lib/tracking";
 
 /** Allineato a POST /api/chat: nuovo valore dopo logout/login → stessa carta può uscire di nuovo. */
@@ -481,6 +482,17 @@ export default function ChatPage() {
 
   useEffect(() => {
     captureAcquisitionFromSearch();
+  }, []);
+
+  /** Ritorno da Stripe checkout: traccia acquisto e pulisce URL. */
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const success = params.get("success");
+    const plan = params.get("plan");
+    if (success === "true" && plan) {
+      trackPurchase({ plan });
+      window.history.replaceState({}, document.title, "/chat");
+    }
   }, []);
 
   /** Dopo redirect Google o ritorno da /paywall: ripristina i messaggi (sessionStorage). OAuth ha priorità. */

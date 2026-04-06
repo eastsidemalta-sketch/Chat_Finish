@@ -46,11 +46,11 @@ export async function POST(request: Request) {
     const visionPriceId =
       process.env.NEXT_PUBLIC_STRIPE_PRICE_VISION_PROFUNDA?.trim() ?? "";
 
-    let successUrl = `${origin}/reading?success=true&plan=basic`;
+    let successUrl = `${origin}/chat?success=true&plan=basic`;
     if (visionPriceId && priceId === visionPriceId) {
-      successUrl = `${origin}/reading?success=true&plan=premium`;
+      successUrl = `${origin}/chat?success=true&plan=premium`;
     } else if (caminoPriceId && priceId === caminoPriceId) {
-      successUrl = `${origin}/reading?success=true&plan=basic`;
+      successUrl = `${origin}/chat?success=true&plan=basic`;
     }
 
     const session = await stripe.checkout.sessions.create({
