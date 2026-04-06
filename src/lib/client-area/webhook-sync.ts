@@ -25,6 +25,14 @@ async function resolveCustomerEmail(
   return c.email;
 }
 
+function planFromSubscription(sub: Stripe.Subscription): "basic" | "premium" | "free" {
+  if (sub.status !== "active" && sub.status !== "trialing") return "free";
+  const priceId = sub.items.data[0]?.price?.id ?? "";
+  const visionPriceId = process.env.NEXT_PUBLIC_STRIPE_PRICE_VISION_PROFUNDA?.trim() ?? "";
+  if (visionPriceId && priceId === visionPriceId) return "premium";
+  return "basic";
+}
+
 export async function syncSubscriptionToBillingTable(
   sub: Stripe.Subscription,
 ): Promise<void> {
@@ -46,6 +54,9 @@ export async function syncSubscriptionToBillingTable(
     },
     { onConflict: "user_id" },
   );
+
+  const plan = planFromSubscription(sub);
+  await supabase.from("users").update({ plan }).eq("id", userId);
 }
 
 export async function markSubscriptionCanceled(
@@ -59,4 +70,13 @@ export async function markSubscriptionCanceled(
       updated_at: new Date().toISOString(),
     })
     .eq("stripe_subscription_id", subscriptionId);
+
+  const { data: row } = await supabase
+    .from("client_area_billing_sync")
+    .select("user_id")
+    .eq("stripe_subscription_id", subscriptionId)
+    .maybeSingle();
+  if (row?.user_id) {
+    await supabase.from("users").update({ plan: "free" }).eq("id", row.user_id);
+  }
 }
