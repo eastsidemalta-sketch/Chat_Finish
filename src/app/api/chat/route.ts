@@ -490,6 +490,7 @@ export async function POST(req: Request) {
   let acquisition: AcquisitionInput = {};
   let clientFirstName = "";
   let chatSessionId: string | null = null;
+  let sessionCardCount = 0;
   try {
     const body = await req.json();
     console.log("API BODY 👉", body);
@@ -509,6 +510,8 @@ export async function POST(req: Request) {
     if (typeof csid === "string" && csid.trim().length > 0) {
       chatSessionId = csid.trim().slice(0, 128);
     }
+    const rawScc = (body as { sessionCardCount?: unknown }).sessionCardCount;
+    sessionCardCount = typeof rawScc === "number" && rawScc >= 0 ? Math.floor(rawScc) : 0;
     if (!message) {
       console.log("[TRACKING]", undefined);
       return NextResponse.json({ error: "message required" }, { status: 400 });
@@ -1030,11 +1033,29 @@ export async function POST(req: Request) {
       ? profile.last_card_name
       : null;
 
+  /** Regole piano: basic cap 1 carta per sessione; premium progressivo fino a 3. */
+  let planWillDraw = willDraw;
+  let preCardMessage: string | null = null;
+  if (!isGuest) {
+    if (plan === "basic") {
+      if (sessionCardCount >= 1) planWillDraw = false;
+    } else if (plan === "premium") {
+      if (sessionCardCount >= 3) {
+        planWillDraw = false;
+      } else if (sessionCardCount === 1 && msgsSince >= 5) {
+        planWillDraw = true;
+        preCardMessage = "Siento que hay otra capa que aún no se ha mostrado…";
+      } else if (sessionCardCount === 2 && msgsSince >= 6) {
+        planWillDraw = true;
+        preCardMessage = "Hay algo más profundo que empieza a tomar forma…";
+      }
+      // sessionCardCount === 0: willDraw normale (prima carta)
+    }
+  }
+
   /** Carte solo con utente autenticato (mai in modalità ospite / senza JWT valido). */
   const cards: TarotCardPayload[] =
-    willDraw && !isGuest ? generateTarotCard(locale, excludeSlug) : [];
-
-  console.log("CARDS 👉", cards);
+    planWillDraw && !isGuest ? generateTarotCard(locale, excludeSlug) : [];
 
   const hasCard = Array.isArray(cards) && cards.length > 0;
   /** Allineato alla carta effettivamente pescata (non solo a `willDraw`, utile se la generazione fallisse). */
@@ -1326,6 +1347,7 @@ console.log("SYSTEM PROMPT 👉", systemPrompt);
     type: "MESSAGE",
     reply,
     cards: isGuest ? [] : cards,
+    ...(preCardMessage ? { preCardMessage } : {}),
     ...(isGuest
       ? {}
       : {

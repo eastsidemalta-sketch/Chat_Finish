@@ -70,6 +70,8 @@ export type ChatSyncPayload = {
    * Se true, il prossimo POST /api/chat tornerà PAYWALL — il client può bloccare l’input prima del redirect.
    */
   nextMessagePaywall?: boolean;
+  /** Carte tirate nella sessione corrente (per logica basic/premium lato client). */
+  sessionCardCount?: number;
 };
 
 /**

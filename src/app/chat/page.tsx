@@ -43,6 +43,28 @@ import {
 
 /** Allineato a POST /api/chat: nuovo valore dopo logout/login → stessa carta può uscire di nuovo. */
 const CHAT_DRAW_SESSION_STORAGE_KEY = "norya_chat_draw_session_id";
+const CHAT_SESSION_CARD_COUNT_KEY = "norya_session_card_count";
+
+function getSessionCardCount(): number {
+  if (typeof window === "undefined") return 0;
+  try {
+    return parseInt(sessionStorage.getItem(CHAT_SESSION_CARD_COUNT_KEY) ?? "0", 10) || 0;
+  } catch { return 0; }
+}
+
+function incrementSessionCardCount(): void {
+  if (typeof window === "undefined") return;
+  try {
+    sessionStorage.setItem(CHAT_SESSION_CARD_COUNT_KEY, String(getSessionCardCount() + 1));
+  } catch { /* ignore */ }
+}
+
+function resetSessionCardCount(): void {
+  if (typeof window === "undefined") return;
+  try {
+    sessionStorage.setItem(CHAT_SESSION_CARD_COUNT_KEY, "0");
+  } catch { /* ignore */ }
+}
 
 function getChatDrawSessionIdForApi(): string | undefined {
   if (typeof window === "undefined") return undefined;
@@ -980,6 +1002,7 @@ export default function ChatPage() {
         Boolean(token && drawSessionId) &&
         (sync?.chatDrawSessionIdFromDb == null ||
           sync.chatDrawSessionIdFromDb !== drawSessionId);
+      if (forceFirstMessageInNewSession) resetSessionCardCount();
       const willDrawCard =
         !!token &&
         computeWillDrawCard({
@@ -1018,6 +1041,7 @@ export default function ChatPage() {
             ? { userFirstName: clientFirstNameForApi }
             : {}),
           ...(token && drawSessionId ? { chatSessionId: drawSessionId } : {}),
+          sessionCardCount: getSessionCardCount(),
         }),
       });
 
@@ -1029,6 +1053,7 @@ export default function ChatPage() {
         error?: string;
         cards?: TarotCardInMessage[];
         chatSync?: ChatSyncPayload;
+        preCardMessage?: string;
       };
       try {
         data = (await res.json()) as {
@@ -1037,6 +1062,7 @@ export default function ChatPage() {
           error?: string;
           cards?: TarotCardInMessage[];
           chatSync?: ChatSyncPayload;
+          preCardMessage?: string;
         };
       } catch (e) {
         console.error("[chat] empty or invalid JSON response");
@@ -1153,17 +1179,21 @@ export default function ChatPage() {
           pendingAssistantAfterLanguageChoiceRef.current = pendingPayload;
         }
       } else {
-        setMessages((prev) => [
-          ...prev,
-          {
+        const hasCards = hadAuth && data.cards && data.cards.length > 0;
+        if (hasCards) incrementSessionCardCount();
+        setMessages((prev) => {
+          const next = [...prev];
+          if (data.preCardMessage) {
+            next.push({ id: newId(), role: "ai", content: data.preCardMessage });
+          }
+          next.push({
             id: newId(),
             role: "ai",
             content: data.reply!.trim(),
-            ...(hadAuth && data.cards && data.cards.length > 0
-              ? { cards: data.cards }
-              : {}),
-          },
-        ]);
+            ...(hasCards ? { cards: data.cards } : {}),
+          });
+          return next;
+        });
       }
     } catch (e) {
       console.error("[chat] /api/chat request error", e);
